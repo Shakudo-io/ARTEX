@@ -132,6 +132,12 @@ missing worker dependency or unavailable runner still prevents verification.
 
 ### Runner readiness and liveness on Kubernetes
 
+For the Kubernetes backend's namespace Roles, dedicated reaper identity and
+runner-scoped Kubernetes 1.30+ admission policy, see the
+[RBAC and admission examples](examples/kubernetes/README.md). Their offline
+fixtures validate generated task objects and CONNECT exec restrictions; live
+cluster validation remains a deployment gate.
+
 Run `/usr/local/bin/artex-runner healthcheck` as an exec readiness probe. It calls
 authenticated `GET /v1/health` with a two-second deadline and requires both `ok`
 and `docker` to be true. `docker` is the legacy API field for backend connectivity;

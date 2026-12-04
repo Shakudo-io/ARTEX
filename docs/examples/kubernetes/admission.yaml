@@ -1,0 +1,191 @@
+# Kubernetes >= 1.30. Cluster-scoped objects: never add metadata.namespace.
+# Replace the two non-deployable example image references with reviewed digests.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: artex-runner
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Exact
+    objectSelector: {}
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: hyperplane-artex
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [pods, services]
+        scope: Namespaced
+      - apiGroups: [networking.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+        scope: Namespaced
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/*]
+        scope: Namespaced
+  matchConditions:
+    - name: runner-identity
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:hyperplane-artex:artex-runner'
+  variables:
+    - name: connecting
+      expression: >-
+        request.operation == 'CONNECT'
+    - name: target
+      expression: >-
+        request.operation == 'DELETE' ? oldObject : object
+    - name: labels
+      expression: >-
+        variables.connecting ? {} : variables.target.metadata.labels
+    - name: hash
+      expression: >-
+        variables.connecting ? '' : variables.labels['artex.task_hash']
+    - name: component
+      expression: >-
+        variables.connecting ? '' : variables.labels['artex.component']
+    - name: prefix
+      expression: >-
+        variables.component == 'worker' ? 'artex-w-' : 'artex-p-'
+    - name: pod
+      expression: >-
+        !variables.connecting && request.resource.resource == "pods"
+    - name: service
+      expression: >-
+        request.resource.resource == 'services'
+    - name: policy
+      expression: >-
+        request.resource.resource == 'networkpolicies'
+    - name: spec
+      expression: >-
+        variables.connecting ? {} : variables.target.spec
+  validations:
+    - expression: >-
+        !variables.connecting ||
+        (request.resource.group == '' && request.resource.resource == 'pods' &&
+         request.subResource == 'exec' &&
+         request.name.matches('^artex-[wp]-[0-9a-f]{32}-[0-9a-f]{6}$'))
+      message: Only CONNECT pods/exec into generated worker or proxy names is permitted.
+    - expression: >-
+        variables.connecting ||
+        (variables.labels.size() == 3 &&
+         variables.labels['artex.managed_by'] == 'artex-runner' &&
+         variables.hash.matches('^[0-9a-f]{32}$') &&
+         variables.component in ['worker', 'egress-proxy'] &&
+         (variables.pod ?
+          variables.target.metadata.name.matches('^' + variables.prefix + variables.hash + '-[0-9a-f]{6}$') :
+          variables.target.metadata.name == variables.prefix + variables.hash))
+      message: Only generated runner task objects with exact task labels are permitted.
+    # Check the pre-update object too: adding task labels cannot take over a static object.
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (oldObject.metadata.labels == object.metadata.labels &&
+         oldObject.metadata.name == object.metadata.name &&
+         (!variables.policy || oldObject.spec.podSelector == object.spec.podSelector))
+      message: Updates cannot adopt static objects or change task ownership or policy selectors.
+    - expression: >-
+        !variables.pod ||
+        (variables.spec.serviceAccountName == 'artex-task' &&
+         variables.spec.automountServiceAccountToken == false &&
+         (!has(variables.spec.serviceAccount) || variables.spec.serviceAccount == 'artex-task') &&
+         (!has(variables.spec.imagePullSecrets) || variables.spec.imagePullSecrets.size() == 0) &&
+         (!has(variables.spec.hostNetwork) || !variables.spec.hostNetwork) &&
+         (!has(variables.spec.hostPID) || !variables.spec.hostPID) &&
+         (!has(variables.spec.hostIPC) || !variables.spec.hostIPC) &&
+         (!has(variables.spec.shareProcessNamespace) || !variables.spec.shareProcessNamespace) &&
+         !has(variables.spec.runtimeClassName) &&
+         (!has(variables.spec.initContainers) || variables.spec.initContainers.size() == 0) &&
+         (!has(variables.spec.ephemeralContainers) || variables.spec.ephemeralContainers.size() == 0))
+      message: Task pods require the tokenless task identity and isolated namespaces with no extra containers or runtime class.
+    - expression: >-
+        !variables.pod ||
+        (variables.spec.securityContext.runAsNonRoot &&
+         variables.spec.securityContext.runAsUser == 10001 &&
+         variables.spec.securityContext.runAsGroup == 10001 &&
+         variables.spec.securityContext.seccompProfile.type == 'RuntimeDefault' &&
+         !has(variables.spec.securityContext.seccompProfile.localhostProfile) &&
+         !has(variables.spec.securityContext.seLinuxOptions) &&
+         !has(variables.spec.securityContext.windowsOptions) &&
+         (!has(variables.spec.securityContext.sysctls) || variables.spec.securityContext.sysctls.size() == 0) &&
+         (!has(variables.spec.securityContext.supplementalGroups) || variables.spec.securityContext.supplementalGroups.size() == 0) &&
+         (!has(variables.spec.securityContext.fsGroup) || variables.spec.securityContext.fsGroup == 10001))
+      message: Task pods require UID and GID 10001 and RuntimeDefault seccomp without security overrides.
+    - expression: >-
+        !variables.pod ||
+        (variables.spec.containers.size() == 1 && variables.spec.containers.all(c,
+          c.name == (variables.component == 'worker' ? 'worker' : 'egress-proxy') &&
+          c.image == (variables.component == 'worker' ?
+            'example.invalid/artex-worker@sha256:1111111111111111111111111111111111111111111111111111111111111111' :
+            'example.invalid/artex-egress-proxy@sha256:2222222222222222222222222222222222222222222222222222222222222222') &&
+          !c.securityContext.privileged && !c.securityContext.allowPrivilegeEscalation &&
+          c.securityContext.readOnlyRootFilesystem &&
+          c.securityContext.capabilities.drop == ['ALL'] &&
+          (!has(c.securityContext.capabilities.add) || c.securityContext.capabilities.add.size() == 0) &&
+          !has(c.securityContext.runAsUser) && !has(c.securityContext.runAsGroup) &&
+          !has(c.securityContext.runAsNonRoot) && !has(c.securityContext.seccompProfile) &&
+          !has(c.securityContext.seLinuxOptions) && !has(c.securityContext.windowsOptions) &&
+          (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default') &&
+          (!has(c.envFrom) || c.envFrom.size() == 0) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom))) &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)) &&
+          (!has(c.volumeDevices) || c.volumeDevices.size() == 0)))
+      message: Only the pinned task container with restricted security settings and no indirect Secret references is permitted.
+    - expression: >-
+        !variables.pod ||
+        (variables.spec.volumes.size() == (variables.component == 'worker' ? 3 : 1) &&
+         variables.spec.volumes.all(v,
+          (v.name == 'data' && has(v.persistentVolumeClaim) &&
+           v.persistentVolumeClaim.claimName == 'artex-data') ||
+          (variables.component == 'worker' && v.name in ['tmp', 'home'] &&
+           has(v.emptyDir) && v.emptyDir.medium == 'Memory' &&
+           v.emptyDir.sizeLimit == (v.name == 'tmp' ? '512Mi' : '128Mi'))) &&
+         variables.spec.containers.all(c,
+          c.volumeMounts.size() == (variables.component == 'worker' ? 3 : 1) &&
+          c.volumeMounts.all(m,
+           !has(m.subPathExpr) && !has(m.mountPropagation) &&
+           ((m.name == 'data' &&
+             m.mountPath == (variables.component == 'worker' ? '/workspace' : '/audit') &&
+             m.subPath == (variables.component == 'worker' ? 'tasks/' : 'egress-audit/') +
+               variables.target.metadata.annotations['artex.task'] &&
+             variables.target.metadata.annotations['artex.task'].matches('^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$') &&
+             !variables.target.metadata.annotations['artex.task'].contains('..')) ||
+            (variables.component == 'worker' &&
+             ((m.name == 'tmp' && m.mountPath == '/tmp') ||
+              (m.name == 'home' && m.mountPath == '/home/exec')) && !has(m.subPath))))))
+      message: Only the shared task or audit subdirectory and bounded memory tmp and home volumes are permitted.
+    - expression: >-
+        !variables.service ||
+        (variables.component == 'egress-proxy' && variables.spec.type == 'ClusterIP' &&
+         variables.spec.selector == variables.labels &&
+         (!has(variables.spec.externalIPs) || variables.spec.externalIPs.size() == 0) &&
+         !has(variables.spec.externalName) && !has(variables.spec.loadBalancerIP) &&
+         !has(variables.spec.loadBalancerClass) && !has(variables.spec.allocateLoadBalancerNodePorts) &&
+         (!has(variables.spec.loadBalancerSourceRanges) || variables.spec.loadBalancerSourceRanges.size() == 0) &&
+         !has(variables.spec.healthCheckNodePort) &&
+         variables.spec.ports.size() == 2 && variables.spec.ports.all(p,
+          p.protocol == 'TCP' && p.port in [3128, 1080] && p.targetPort == p.port &&
+          (!has(p.nodePort) || p.nodePort == 0)))
+      message: Only internal ClusterIP proxy Services with exact task selectors and proxy ports are permitted.
+    - expression: >-
+        !variables.policy ||
+        (variables.spec.podSelector.matchLabels == variables.labels &&
+         (!has(variables.spec.podSelector.matchExpressions) ||
+          variables.spec.podSelector.matchExpressions.size() == 0))
+      message: NetworkPolicies must select exactly their own runner task labels.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: artex-runner
+spec:
+  policyName: artex-runner
+  validationActions: [Deny]
+  matchResources:
+    objectSelector: {}
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: hyperplane-artex

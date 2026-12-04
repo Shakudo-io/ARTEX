@@ -19,6 +19,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
+      kubernetes: ${{ steps.filter.outputs.kubernetes }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'push'
@@ -30,6 +31,13 @@ jobs:
         with:
           predicate-quantifier: some-with-excludes
           filters: |
+            kubernetes:
+              - 'docs/examples/kubernetes/**'
+              - 'tests/kubeadmission/**'
+              - 'sandbox/**'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
             go:
               - '**'
               - '!web/**'
@@ -53,6 +61,23 @@ jobs:
               - 'CHANGELOG.md'
               - '.github/**'
               - added: '**'
+
+  kubernetes-admission:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.kubernetes == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tests/kubeadmission/go.sum
+      - run: go test ./sandbox -run '^TestKubeAdmissionFixtures$' -count=1
+      - run: go -C tests/kubeadmission test ./... -count=1
+      - run: go -C tests/kubeadmission test -race ./... -count=1
+      - run: go -C tests/kubeadmission vet ./...
 
   go:
     needs: changes
