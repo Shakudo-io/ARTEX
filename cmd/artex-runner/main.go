@@ -48,6 +48,10 @@ func parseDNSList(v string) []string {
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	auditCfg, err := sandbox.AuditConfigFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
@@ -62,6 +66,7 @@ func buildBackend() (sandbox.Backend, error) {
 		log.Printf("[runner] backend=docker socket=%s", sock)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
+			Audit:             auditCfg,
 			WorkerImage:       workerImage,
 			ProxyImage:        proxyImage,
 			WorkspaceRoot:     wsRoot,
@@ -77,6 +82,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, err
 		}
+		cfg.Audit = auditCfg
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
 		b, err := sandbox.NewKubernetesBackend(cfg)
@@ -91,6 +97,19 @@ func buildBackend() (sandbox.Backend, error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "audit-retain" {
+		cfg, err := sandbox.AuditConfigFromEnv()
+		if err == nil {
+			var n int
+			n, err = sandbox.RetainAudit(envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot), cfg, time.Now())
+			log.Printf("[audit] expired logs=%d", n)
+		}
+		if err != nil {
+			log.Printf("[audit] retention failed: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 {
 		os.Exit(runCommand(context.Background(), os.Args[1:], os.Stderr))
 	}
@@ -103,6 +122,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("[runner] %v", err)
 	}
+	auditCfg, err := sandbox.AuditConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	audited, err := sandbox.NewAuditBackend(backend, envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot), auditCfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	backend = audited
 	rs, err := sandbox.NewRunnerServer(token, version, backend, sandbox.WithResumeToken(os.Getenv(sandbox.EnvResumeToken)), sandbox.WithDrainToken(os.Getenv(sandbox.EnvDrainToken)))
 	if err != nil {
 		log.Fatalf("[runner] init failed: %v", err)
@@ -116,6 +144,8 @@ func main() {
 	} else {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
 	}
+
+	go audited.Monitor(ctx)
 
 	srv := &http.Server{
 		Addr:              addr,

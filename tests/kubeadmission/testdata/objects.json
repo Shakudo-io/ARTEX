@@ -44,6 +44,14 @@
               "value": "/audit/egress.jsonl"
             },
             {
+              "name": "ARTEX_AUDIT_MAX_BYTES",
+              "value": "67108864"
+            },
+            {
+              "name": "ARTEX_AUDIT_RETENTION",
+              "value": "168h0m0s"
+            },
+            {
               "name": "ARTEX_NEVER_CIDRS",
               "value": "0.0.0.0/8,127.0.0.0/8,169.254.0.0/16,168.63.129.16/32,100.100.100.200/32,::/128,::1/128,::ffff:0.0.0.0/96,fe80::/10,fd00:ec2::254/128,fd20:ce::254/128,64:ff9b::a9fe:0/112,10.43.0.1/32"
             }

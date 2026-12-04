@@ -167,7 +167,10 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	var stdoutBuf bytes.Buffer
-	logger := NewEgressLogger("task-7", logFile, &stdoutBuf)
+	logger, err := NewEgressLogger("task-7", logFile, &stdoutBuf, DefaultAuditConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer logger.Close()
 
 	// Target backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).

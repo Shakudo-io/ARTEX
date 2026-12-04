@@ -23,6 +23,7 @@ import (
 
 // DockerConfig configures the DockerBackend for artex-runner.
 type DockerConfig struct {
+	Audit             AuditConfig
 	SocketPath        string // default /var/run/docker.sock
 	WorkerImage       string // default artex-worker:local
 	ProxyImage        string // default artex-egress-proxy:local
@@ -76,6 +77,9 @@ type DockerBackend struct {
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
 func NewDockerBackend(cfg DockerConfig) *DockerBackend {
+	if cfg.Audit == (AuditConfig{}) {
+		cfg.Audit = DefaultAuditConfig()
+	}
 	if cfg.SocketPath == "" {
 		cfg.SocketPath = "/var/run/docker.sock"
 	}
@@ -521,6 +525,8 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+				EnvAuditMaxBytes + "=" + strconv.FormatInt(b.cfg.Audit.MaxBytes, 10),
+				EnvAuditRetention + "=" + b.cfg.Audit.Retention.String(),
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
@@ -642,6 +648,9 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
+	if err := b.cfg.Audit.Validate(); err != nil {
+		return ExecResponse{}, err
+	}
 	start := time.Now()
 	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
 	if err != nil {

@@ -69,6 +69,19 @@ func NewRunnerServer(token, version string, backend Backend, opts ...RunnerOptio
 	}
 	rs.mux.HandleFunc("POST /v1/drain", rs.withTokens(rs.handleGate(true), rs.drainToken))
 	rs.mux.HandleFunc("POST /v1/resume", rs.withTokens(rs.handleGate(false), rs.resumeToken))
+	rs.mux.HandleFunc("GET /v1/audit", rs.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := rs.backend.(interface{ AuditMetrics() (AuditMetrics, error) })
+		if !ok {
+			writeRunnerErr(w, http.StatusServiceUnavailable, "audit accounting unavailable")
+			return
+		}
+		m, err := b.AuditMetrics()
+		if err != nil {
+			rs.writeBackendErr(w, err)
+			return
+		}
+		writeRunnerJSON(w, http.StatusOK, m)
+	}))
 	rs.mux.HandleFunc("GET /v1/health", rs.withTokens(rs.handleHealth, rs.token, rs.resumeToken))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
@@ -188,6 +201,8 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrAuditUnavailable):
+		writeRunnerErr(w, http.StatusInsufficientStorage, err.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotFound):

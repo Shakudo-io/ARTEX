@@ -151,5 +151,5 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 
 // IsUnavailable reports whether err indicates the sandbox runner or Docker cannot be reached.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable)
+	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable) || errors.Is(err, ErrAuditUnavailable)
 }

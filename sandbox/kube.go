@@ -39,6 +39,7 @@ const (
 
 // KubeConfig configures the KubernetesBackend for artex-runner.
 type KubeConfig struct {
+	Audit     AuditConfig
 	APIServer string // default https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT
 	TokenPath string // default service-account token path (re-read on every request: bound tokens rotate)
 	CAPath    string // default service-account CA path
@@ -165,6 +166,12 @@ const (
 //   - the shared data volume has no per-task quota: one task can fill it.
 //   - commands of one task run concurrently in one worker and share Kill.
 func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
+	if cfg.Audit == (AuditConfig{}) {
+		cfg.Audit = DefaultAuditConfig()
+	}
+	if err := cfg.Audit.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.APIServer == "" {
 		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 		if host == "" || port == "" {
@@ -584,6 +591,8 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 			map[string]any{"name": "ARTEX_PROXY_PORT", "value": strconv.Itoa(DefaultProxyPort)},
 			map[string]any{"name": "ARTEX_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
 			map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
+			map[string]any{"name": EnvAuditMaxBytes, "value": strconv.FormatInt(b.cfg.Audit.MaxBytes, 10)},
+			map[string]any{"name": EnvAuditRetention, "value": b.cfg.Audit.Retention.String()},
 			map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
 		},
 		"ports": []any{

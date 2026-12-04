@@ -90,6 +90,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	if resp.StatusCode >= 400 {
 		msg := strings.TrimSpace(string(respRaw))
 		switch resp.StatusCode {
+		case http.StatusInsufficientStorage:
+			return fmt.Errorf("%w: %s", ErrAuditUnavailable, msg)
 		case http.StatusBadRequest:
 			return fmt.Errorf("%w: %s", ErrBadRequest, msg)
 		case http.StatusUnauthorized:
@@ -145,4 +147,11 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
 	return out, err
+}
+
+// AuditMetrics reads task audit usage with the exec credential.
+func (c *Client) AuditMetrics(ctx context.Context) (AuditMetrics, error) {
+	var m AuditMetrics
+	err := c.doJSON(ctx, http.MethodGet, "/v1/audit", nil, &m)
+	return m, err
 }

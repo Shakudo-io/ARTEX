@@ -219,3 +219,50 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 	}
 	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
 }
+
+// Audit polling uses the existing persistent task-pause transition, including
+// tasks between exec calls. The runner independently blocks and kills work.
+type sandboxAuditSource interface {
+	AuditMetrics(context.Context) (sandbox.AuditMetrics, error)
+}
+
+func (s *Server) pollSandboxAudit(ctx context.Context, source sandboxAuditSource) error {
+	m, err := source.AuditMetrics(ctx)
+	if ctx.Err() != nil && s.ctx != nil && s.ctx.Err() != nil {
+		return err
+	}
+	blocked := map[string]bool{}
+	for _, u := range m.Tasks {
+		if u.Blocked {
+			blocked[u.TaskID] = true
+		}
+	}
+	for _, t := range s.m.List() {
+		state := t.lifecycleSnapshot()
+		if state.Paused || isTerminalStatus(state.Status) {
+			continue
+		}
+		if err != nil || blocked[t.ID] {
+			s.pauseTaskForSandboxFailure(t.ID, fmt.Errorf("%w: runner audit blocked or unreadable", sandbox.ErrAuditUnavailable))
+		}
+	}
+	return err
+}
+
+func (s *Server) monitorSandboxAudit(source sandboxAuditSource) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+		err := s.pollSandboxAudit(ctx, source)
+		cancel()
+		if err != nil && s.ctx.Err() == nil {
+			log.Printf("[audit] ALERT runner audit status unavailable: %v", err)
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
