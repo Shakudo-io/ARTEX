@@ -1,9 +1,19 @@
 package main
 
 import (
+	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/internal/testpki"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 func TestParseDNSList(t *testing.T) {
@@ -77,5 +87,42 @@ func TestParseDNSList(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBackendStorageTransportPolicy(t *testing.T) {
+	t.Setenv(sandbox.EnvAuditMaxBytes, "1024")
+	t.Setenv(sandbox.EnvAuditRetention, "1h")
+	c := storagequota.Contract{Socket: "/protected/storage.sock", StoreID: "test-store", Workspace: storagequota.Limit{Bytes: 8192, Inodes: 20}, Audit: storagequota.Limit{Bytes: 4096, Inodes: 10}}
+	file := filepath.Join(t.TempDir(), "contract.json")
+	t.Setenv("ARTEX_STORAGE_CONTRACT", file)
+	write := func() {
+		t.Helper()
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	t.Setenv(sandbox.EnvRunnerBackend, sandbox.BackendDocker)
+	if _, err := buildBackend(); err != nil {
+		t.Fatalf("local Docker rejected Unix contract: %v", err)
+	}
+	t.Setenv(sandbox.EnvRunnerBackend, "KUBERNETES")
+	if _, err := buildBackend(); !errors.Is(err, storagequota.ErrUnavailable) || !strings.Contains(err.Error(), "Kubernetes requires a TCP/TLS") {
+		t.Fatalf("Kubernetes accepted Unix contract: %v", err)
+	}
+	ca := testpki.New(t)
+	cert := ca.Issue(t, "runner.test", x509.ExtKeyUsageClientAuth, false)
+	c.Socket, c.Endpoint, c.Timeout = "", "https://storage.test:443", "5s"
+	c.TLS = &storagequota.ClientTLSConfig{ServerName: "storage.test", TLSFiles: storagequota.TLSFiles{CAFile: ca.CAFile, CertFile: cert.CertFile, KeyFile: cert.KeyFile}}
+	write()
+	// Stop at a controlled later configuration check, without any Kubernetes access.
+	t.Setenv("ARTEX_KUBE_IMAGE_PULL_POLICY", "invalid-test-policy")
+	if _, err := buildBackend(); err == nil || !strings.Contains(err.Error(), "ARTEX_KUBE_IMAGE_PULL_POLICY") {
+		t.Fatalf("valid mTLS contract did not pass transport policy: %v", err)
 	}
 }

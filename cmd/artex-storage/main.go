@@ -26,13 +26,13 @@ func runWithExecutor(ctx context.Context, args []string, newExecutor func(string
 		return err
 	}
 	if len(args) < 2 {
-		return fmt.Errorf("usage: artex-storage seccomp | artex-storage CONFIG init|serve|provision|status|retain|stage|cleanup [TASK|SOCKET]")
+		return fmt.Errorf("usage: artex-storage seccomp | artex-storage CONFIG init|status | artex-storage CONFIG serve SOCKET | artex-storage CONFIG serve-tls LISTENER_CONFIG | artex-storage CONFIG provision|retain|stage|cleanup TASK")
 	}
 	want := 3
 	switch args[1] {
 	case "init", "status":
 		want = 2
-	case "serve", "provision", "retain", "stage", "cleanup":
+	case "serve", "serve-tls", "provision", "retain", "stage", "cleanup":
 	default:
 		return fmt.Errorf("unknown storage command %q", args[1])
 	}
@@ -83,17 +83,23 @@ func runWithExecutor(ctx context.Context, args []string, newExecutor func(string
 		return a.Stage(ctx, task)
 	case "cleanup":
 		return a.Cleanup(ctx, task, time.Now())
-	case "serve":
-		if !filepath.IsAbs(task) || filepath.Clean(task) != task {
-			return fmt.Errorf("serve requires an absolute Unix socket path in a protected directory")
+	case "serve", "serve-tls":
+		var ln net.Listener
+		var e error
+		if args[1] == "serve-tls" {
+			ln, e = storagequota.ListenTLS(task)
+		} else {
+			if !filepath.IsAbs(task) || filepath.Clean(task) != task {
+				return fmt.Errorf("serve requires an absolute Unix socket path in a protected directory")
+			}
+			if err := protectedSocket(task); err != nil {
+				return err
+			}
+			// Never unlink an existing socket: another authority might still be serving.
+			old := sysUmask()
+			ln, e = net.Listen("unix", task)
+			old()
 		}
-		if err := protectedSocket(task); err != nil {
-			return err
-		}
-		// Never unlink an existing socket: another authority might still be serving.
-		old := sysUmask()
-		defer old()
-		ln, e := net.Listen("unix", task)
 		if e != nil {
 			return e
 		}

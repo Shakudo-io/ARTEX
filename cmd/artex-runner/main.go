@@ -53,6 +53,12 @@ func buildBackend() (sandbox.Backend, error) {
 	if err != nil {
 		return nil, err
 	}
+	kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker))
+	if kind == sandbox.BackendKubernetes {
+		if err := storage.RequireTLS(); err != nil {
+			return nil, err
+		}
+	}
 	auditCfg, err := sandbox.AuditConfigFromEnv()
 	if err != nil {
 		return nil, err
@@ -62,7 +68,7 @@ func buildBackend() (sandbox.Backend, error) {
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
 
-	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
+	switch kind {
 	case sandbox.BackendDocker:
 		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {

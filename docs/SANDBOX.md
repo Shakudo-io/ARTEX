@@ -1,5 +1,9 @@
 # ARTEX Sandbox MVP (`docker-compose.sandbox.yml`)
 
+Runner storage admission requires the trusted XFS allocator. See the
+[storage-side deployment and mTLS contract](storage-quota-service.md) for
+Kubernetes RWX storage and the local Docker Unix-socket configuration.
+
 The sandbox overlay separates the privileged **panel** (`artex`, holding
 PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
 from disposable per-task **worker** containers (`artex-worker:local`).

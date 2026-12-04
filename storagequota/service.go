@@ -10,19 +10,22 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
 // Contract pins the storage authority and hard limits independently of its reply.
-// Socket is available only to trusted panel/runner processes, never task pods.
+// Exactly one of Socket (local Docker) or Endpoint (mTLS) must be configured.
 type Contract struct {
-	Socket    string `json:"socket"`
-	StoreID   string `json:"store_id"`
-	Workspace Limit  `json:"workspace"`
-	Audit     Limit  `json:"audit"`
+	Socket    string           `json:"socket,omitempty"`
+	Endpoint  string           `json:"endpoint,omitempty"`
+	TLS       *ClientTLSConfig `json:"tls,omitempty"`
+	Timeout   string           `json:"timeout,omitempty"`
+	StoreID   string           `json:"store_id"`
+	Workspace Limit            `json:"workspace"`
+	Audit     Limit            `json:"audit"`
 }
 type Admission struct {
 	Allocation    Allocation `json:"allocation"`
@@ -36,38 +39,73 @@ type Admitter interface {
 type Client struct {
 	contract Contract
 	http     *http.Client
+	baseURL  string
 }
 
 func LoadClient(path string) (*Client, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("%w: ARTEX_STORAGE_CONTRACT: %v", ErrUnavailable, err)
-	}
 	var c Contract
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err = dec.Decode(&c); err != nil {
-		return nil, err
+	if err := decodeConfig(path, &c); err != nil {
+		return nil, fmt.Errorf("%w: ARTEX_STORAGE_CONTRACT: %v", ErrUnavailable, err)
 	}
 	return NewClient(c)
 }
 func NewClient(c Contract) (*Client, error) {
-	if !filepath.IsAbs(c.Socket) || filepath.Clean(c.Socket) != c.Socket || !taskRE.MatchString(c.StoreID) || !c.Workspace.valid() || !c.Audit.valid() {
-		return nil, fmt.Errorf("%w: explicit socket, store ID and byte/inode limits required", ErrUnavailable)
+	if !taskRE.MatchString(c.StoreID) || !c.Workspace.valid() || !c.Audit.valid() {
+		return nil, fmt.Errorf("%w: explicit store ID and byte/inode limits required", ErrUnavailable)
 	}
-	tr := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", c.Socket)
-	}}
-	return &Client{contract: c, http: &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	timeout := 30 * time.Second // Preserve the local Unix-socket contract.
+	if c.Timeout != "" {
+		var err error
+		timeout, err = time.ParseDuration(c.Timeout)
+		if err != nil || timeout <= 0 {
+			return nil, fmt.Errorf("%w: timeout must be a positive Go duration", ErrUnavailable)
+		}
+	}
+	tr := &http.Transport{Proxy: nil, TLSHandshakeTimeout: timeout, ResponseHeaderTimeout: timeout, IdleConnTimeout: 90 * time.Second}
+	baseURL := "http://storage"
+	switch {
+	case c.Socket != "" && c.Endpoint == "" && c.TLS == nil:
+		if !filepath.IsAbs(c.Socket) || filepath.Clean(c.Socket) != c.Socket {
+			return nil, fmt.Errorf("%w: absolute Unix socket path required", ErrUnavailable)
+		}
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: timeout}
+			return d.DialContext(ctx, "unix", c.Socket)
+		}
+	case c.Socket == "" && c.Endpoint != "" && c.TLS != nil && c.Timeout != "":
+		u, err := url.Parse(c.Endpoint)
+		if err != nil || u.Scheme != "https" || u.User != nil || !validAddress(u.Host) || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(c.Endpoint, "#") || !validServerName(c.TLS.ServerName) {
+			return nil, fmt.Errorf("%w: HTTPS origin with explicit port and TLS server name required", ErrUnavailable)
+		}
+		cfg, err := c.TLS.TLSFiles.load()
+		if err != nil {
+			return nil, fmt.Errorf("%w: storage client TLS credentials: %v", ErrUnavailable, err)
+		}
+		cfg.ServerName = c.TLS.ServerName
+		tr.TLSClientConfig = cfg
+		tr.DialContext = (&net.Dialer{Timeout: timeout}).DialContext
+		baseURL = c.Endpoint
+	default:
+		return nil, fmt.Errorf("%w: configure either a local Unix socket or HTTPS with CA, client certificate/key, server name and timeout", ErrUnavailable)
+	}
+	return &Client{contract: c, baseURL: baseURL, http: &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// RequireTLS enforces the production Kubernetes runner transport policy.
+func (c *Client) RequireTLS() error {
+	if c == nil || c.contract.Endpoint == "" {
+		return fmt.Errorf("%w: Kubernetes requires a TCP/TLS storage contract", ErrUnavailable)
+	}
+	return nil
 }
 func (c *Client) Admit(ctx context.Context, task, workspace, audit string) (Admission, error) {
 	var out Admission
 	if !taskRE.MatchString(task) {
 		return out, ErrUnavailable
 	}
-	raw, _ := json.Marshal(c.contract)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://storage/v1/ensure/"+task, bytes.NewReader(raw))
+	// Credential paths and transport settings are local configuration, not wire data.
+	raw, _ := json.Marshal(Contract{StoreID: c.contract.StoreID, Workspace: c.contract.Workspace, Audit: c.contract.Audit})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/ensure/"+task, bytes.NewReader(raw))
 	if err != nil {
 		return out, err
 	}
@@ -113,8 +151,8 @@ func (c *Client) Admit(ctx context.Context, task, workspace, audit string) (Admi
 	return out, nil
 }
 
-// Handler is intended for a permission-restricted Unix socket on the storage
-// host. No endpoint changes limits, moves data, expires retention, or frees IDs.
+// Handler must be served via ListenTLS or a permission-restricted local Unix
+// socket. No endpoint changes limits, moves data, expires retention, or frees IDs.
 func (a *Allocator) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/ensure/{task}", func(w http.ResponseWriter, r *http.Request) {

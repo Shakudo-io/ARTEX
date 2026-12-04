@@ -4,20 +4,142 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/Autumn-27/artex/internal/testpki"
 	"github.com/Autumn-27/artex/storagequota"
 )
 
 type fakeExecutor struct {
 	usage    map[uint32]storagequota.Usage
 	projects map[uint64]uint32
+}
+
+func TestStorageServeTLSAdmissionAndShutdown(t *testing.T) {
+	file, factory := commandFixture(t)
+	if err := runWithExecutor(t.Context(), []string{file, "init"}, factory); err != nil {
+		t.Fatal(err)
+	}
+	var cfg storagequota.Config
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	ca := testpki.New(t)
+	server := ca.Issue(t, "storage.test", x509.ExtKeyUsageServerAuth, false)
+	cert := ca.Issue(t, "runner.test", x509.ExtKeyUsageClientAuth, false)
+	reservation, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := reservation.Addr().String()
+	_ = reservation.Close()
+	listenerFile := filepath.Join(t.TempDir(), "listener.json")
+	raw, err = json.Marshal(storagequota.ListenerConfig{Address: address, TLSFiles: storagequota.TLSFiles{CAFile: ca.CAFile, CertFile: server.CertFile, KeyFile: server.KeyFile}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listenerFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	startStorageService(t, file, factory, "serve-tls", listenerFile, "tcp", address)
+	client, err := storagequota.NewClient(storagequota.Contract{StoreID: cfg.StoreID, Workspace: cfg.Workspace, Audit: cfg.Audit,
+		Endpoint: "https://" + address, Timeout: "2s", TLS: &storagequota.ClientTLSConfig{ServerName: "storage.test", TLSFiles: storagequota.TLSFiles{CAFile: ca.CAFile, CertFile: cert.CertFile, KeyFile: cert.KeyFile}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace, audit := filepath.Join(cfg.Root, "tasks/task"), filepath.Join(cfg.Root, "egress-audit/task")
+	first, err := client.Admit(t.Context(), "task", workspace, audit)
+	if err != nil || first.StoreID != cfg.StoreID {
+		t.Fatalf("TLS admission: %+v, %v", first, err)
+	}
+	again, err := client.Admit(t.Context(), "task", workspace, audit)
+	if err != nil || again.Allocation.Identity != first.Allocation.Identity {
+		t.Fatalf("TLS reuse: %+v, %v", again, err)
+	}
+}
+
+func startStorageService(t *testing.T, file string, factory func(string) (storagequota.Executor, error), command, argument, network, address string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runWithExecutor(ctx, []string{file, command, argument}, factory) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("shutdown: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("storage service did not stop")
+		}
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		conn, err := net.DialTimeout(network, address, 50*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("storage service did not start: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStorageServeUnixAdmissionAndSocketProtection(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("protected socket ancestry requires storage-host root")
+	}
+	// /tmp is deliberately rejected by protectedSocket, even for root.
+	dir, err := os.MkdirTemp("/", "sq-cmd-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "storage.sock")
+	file, factory := commandFixture(t)
+	if err := runWithExecutor(t.Context(), []string{file, "init"}, factory); err != nil {
+		t.Fatal(err)
+	}
+	var cfg storagequota.Config
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	startStorageService(t, file, factory, "serve", socket, "unix", socket)
+	st, err := os.Stat(socket)
+	if err != nil || st.Mode().Perm() != 0700 {
+		t.Fatalf("socket permissions: %v, %v", st, err)
+	}
+	client, err := storagequota.NewClient(storagequota.Contract{Socket: socket, StoreID: cfg.StoreID, Workspace: cfg.Workspace, Audit: cfg.Audit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Admit(t.Context(), "task", filepath.Join(cfg.Root, "tasks/task"), filepath.Join(cfg.Root, "egress-audit/task")); err != nil {
+		t.Fatalf("Unix admission: %v", err)
+	}
+	// A second authority must never unlink or replace a live socket.
+	if err := runWithExecutor(t.Context(), []string{file, "serve", socket}, factory); err == nil {
+		t.Fatal("replaced live storage socket")
+	}
 }
 
 func (f *fakeExecutor) Check(context.Context, storagequota.Config) (storagequota.Limit, error) {
