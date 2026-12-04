@@ -54,6 +54,9 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"ARTEX_PG_PASSWORD":        "p/ss w@rd?#%",
 		"ARTEX_SECRET_KEY":         "",
 		"ARTEX_OIDC_CLIENT_SECRET": "",
+		"ARTEX_RUNNER_TOKEN":       "runner-token-test",
+		"ARTEX_DRAIN_TOKEN":        "drain-token-test",
+		"ARTEX_RESUME_TOKEN":       "resume-token-test",
 		"ANTHROPIC_API_KEY":        "sk-ant-test",
 		"OPENAI_API_KEY":           "=leading-equals",
 		// The Bedrock gateway reads a bearer token and supports multiline headers.
