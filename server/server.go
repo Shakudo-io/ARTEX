@@ -232,6 +232,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	if s.sandboxClient != nil {
+		s.sandboxClient = &lifecycleSandboxClient{SandboxClient: s.sandboxClient, m: m}
+	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
@@ -4647,6 +4650,9 @@ var (
 // one it answers with the rule handler and returns mode "rule" and the reply.
 // It fails with errTaskChatDeleting or errTaskChatBusy.
 func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, err error) {
+	if err := s.m.checkLifecycleActive(s.ctx); err != nil {
+		return "", "", err
+	}
 	agentMessage := turn.AgentMessage
 	if agentMessage == "" {
 		agentMessage = turn.Message

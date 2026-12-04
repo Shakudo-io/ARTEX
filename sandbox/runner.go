@@ -27,6 +27,8 @@ type Backend interface {
 type RunnerServer struct {
 	token       string
 	resumeToken string
+	drainToken  string
+	gate        execGate
 	version     string
 	backend     Backend
 	mux         *http.ServeMux
@@ -35,7 +37,7 @@ type RunnerServer struct {
 // RunnerOption configures an optional runner capability.
 type RunnerOption func(*RunnerServer)
 
-// WithResumeToken permits a separate credential to check runner health. It never
+// WithResumeToken permits a separate credential for runner health and resume. It never
 // grants task execution, kill or delete access. Empty leaves this access disabled.
 func WithResumeToken(token string) RunnerOption {
 	return func(rs *RunnerServer) { rs.resumeToken = strings.TrimSpace(token) }
@@ -59,9 +61,14 @@ func NewRunnerServer(token, version string, backend Backend, opts ...RunnerOptio
 	for _, opt := range opts {
 		opt(rs)
 	}
+	if rs.drainToken != "" && (rs.drainToken == rs.token || rs.drainToken == rs.resumeToken) {
+		return nil, errors.New("ARTEX_DRAIN_TOKEN must differ from exec and resume tokens")
+	}
 	if rs.resumeToken != "" && rs.resumeToken == rs.token {
 		return nil, errors.New("ARTEX_RESUME_TOKEN must differ from ARTEX_RUNNER_TOKEN")
 	}
+	rs.mux.HandleFunc("POST /v1/drain", rs.withTokens(rs.handleGate(true), rs.drainToken))
+	rs.mux.HandleFunc("POST /v1/resume", rs.withTokens(rs.handleGate(false), rs.resumeToken))
 	rs.mux.HandleFunc("GET /v1/health", rs.withTokens(rs.handleHealth, rs.token, rs.resumeToken))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
@@ -139,7 +146,13 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
 	}
-	res, err := rs.backend.Exec(r.Context(), taskID, req)
+	ctx, done, ok := rs.gate.admit(r.Context())
+	if !ok {
+		writeRunnerErr(w, 409, "runner drained")
+		return
+	}
+	defer done()
+	res, err := rs.backend.Exec(ctx, taskID, req)
 	if err != nil {
 		rs.writeBackendErr(w, err)
 		return

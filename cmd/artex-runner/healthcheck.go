@@ -12,8 +12,11 @@ import (
 // runCommand handles probes before backend construction. Credentials stay in the
 // environment, never argv; diagnostics never include URLs or server responses.
 func runCommand(ctx context.Context, args []string, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "drain" || args[0] == "resume") {
+		return runLifecycle(ctx, args[0], stderr)
+	}
 	if len(args) != 1 || args[0] != "healthcheck" {
-		fmt.Fprintln(stderr, "usage: artex-runner [healthcheck]")
+		fmt.Fprintln(stderr, "usage: artex-runner [healthcheck|drain|resume]")
 		return 2
 	}
 	token := envOr(sandbox.EnvRunnerToken, "")

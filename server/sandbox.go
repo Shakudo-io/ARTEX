@@ -59,6 +59,9 @@ func LogSandboxOffBanner() {
 // checkSandboxReady verifies artex-runner is reachable and connected to Docker
 // before starting a task in ARTEX_SANDBOX=required mode.
 func (s *Server) checkSandboxReady(ctx context.Context) error {
+	if err := s.m.checkLifecycleActive(ctx); err != nil {
+		return err
+	}
 	if s.sandboxMode != sandbox.ModeRequired {
 		return nil
 	}

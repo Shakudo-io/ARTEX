@@ -103,7 +103,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("[runner] %v", err)
 	}
-	rs, err := sandbox.NewRunnerServer(token, version, backend, sandbox.WithResumeToken(os.Getenv(sandbox.EnvResumeToken)))
+	rs, err := sandbox.NewRunnerServer(token, version, backend, sandbox.WithResumeToken(os.Getenv(sandbox.EnvResumeToken)), sandbox.WithDrainToken(os.Getenv(sandbox.EnvDrainToken)))
 	if err != nil {
 		log.Fatalf("[runner] init failed: %v", err)
 	}

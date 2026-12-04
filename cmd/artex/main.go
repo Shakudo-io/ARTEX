@@ -131,6 +131,9 @@ func run() int {
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	)
 	flag.Parse()
+	if os.Getenv("ARTEX_START_DRAINED") == "true" {
+		return runPanelRecovery(context.Background(), *dataDir, os.Stderr)
+	}
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
@@ -283,6 +286,17 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
+	// Capture lifecycle credentials before Server.New scrubs child environments.
+	var controlSrv *http.Server
+	drainToken, resumeToken, execToken := os.Getenv(sandbox.EnvDrainToken), os.Getenv(sandbox.EnvResumeToken), os.Getenv(sandbox.EnvRunnerToken)
+	if drainToken != "" || resumeToken != "" {
+		handler, err := server.NewLifecycleControlHandler(mgr, *dataDir, sandboxCfg.RunnerURL, drainToken, resumeToken, execToken)
+		if err != nil {
+			slog.Error("lifecycle control configuration failed")
+			return 1
+		}
+		controlSrv = &http.Server{Addr: ":8790", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second}
+	}
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
@@ -302,6 +316,14 @@ func run() int {
 		}
 	}()
 
+	if controlSrv != nil {
+		go func() {
+			if err := controlSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("lifecycle listener failed")
+				shutdown(err)
+			}
+		}()
+	}
 	// Wait for a stop signal.
 	<-ctx.Done()
 
@@ -311,6 +333,9 @@ func run() int {
 	// is still writing.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	httpErr := httpSrv.Shutdown(shutdownCtx)
+	if controlSrv != nil {
+		httpErr = errors.Join(httpErr, controlSrv.Shutdown(shutdownCtx))
+	}
 	cancel()
 	if httpErr != nil {
 		slog.Error("http shutdown failed", "err", httpErr)
