@@ -1,0 +1,77 @@
+# Namespace hyperplane-artex must already exist. No ClusterRole is required.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: artex-runner
+  namespace: hyperplane-artex
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: artex-task
+  namespace: hyperplane-artex
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: artex-reaper
+  namespace: hyperplane-artex
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: artex-runner
+  namespace: hyperplane-artex
+rules:
+  - apiGroups: [""]
+    resources: [pods, services]
+    verbs: [create, get, list, delete]
+  # The backend uses GET WebSocket exec, not POST/SPDY exec.
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, get, list, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: artex-runner
+  namespace: hyperplane-artex
+subjects:
+  - kind: ServiceAccount
+    name: artex-runner
+    namespace: hyperplane-artex
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: artex-runner
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: artex-reaper
+  namespace: hyperplane-artex
+rules:
+  - apiGroups: [""]
+    resources: [pods, services]
+    verbs: [delete, get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [delete, get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: artex-reaper
+  namespace: hyperplane-artex
+subjects:
+  - kind: ServiceAccount
+    name: artex-reaper
+    namespace: hyperplane-artex
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: artex-reaper

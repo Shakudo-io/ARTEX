@@ -50,11 +50,15 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		return
 	}
 	want := map[string]string{
-		"ARTEX_PG_DSN":      "postgres://artex:p@ss@db.internal/artex?sslmode=disable\nsecond line\twith tab",
-		"ARTEX_PG_PASSWORD": "p/ss w@rd?#%",
-		"ARTEX_SECRET_KEY":  "",
-		"ANTHROPIC_API_KEY": "sk-ant-test",
-		"OPENAI_API_KEY":    "=leading-equals",
+		"ARTEX_PG_DSN":             "postgres://artex:p@ss@db.internal/artex?sslmode=disable\nsecond line\twith tab",
+		"ARTEX_PG_PASSWORD":        "p/ss w@rd?#%",
+		"ARTEX_SECRET_KEY":         "",
+		"ARTEX_OIDC_CLIENT_SECRET": "",
+		"ARTEX_RUNNER_TOKEN":       "runner-token-test",
+		"ARTEX_DRAIN_TOKEN":        "drain-token-test",
+		"ARTEX_RESUME_TOKEN":       "resume-token-test",
+		"ANTHROPIC_API_KEY":        "sk-ant-test",
+		"OPENAI_API_KEY":           "=leading-equals",
 		// The Bedrock gateway reads a bearer token and supports multiline headers.
 		"ARTEX_LLM_API_KEY":        "synthetic-gateway-token",
 		"ARTEX_LLM_CUSTOM_HEADERS": "X-Example-Secret: synthetic-header-value\nX-Example-Route: demo",

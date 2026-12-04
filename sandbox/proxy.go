@@ -64,12 +64,12 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
 		return
 	}
-	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "https-connect")
+	up, _, err := p.Policy.DialPinned(r.Context(), host, port, "https-connect")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	defer up.Close()
+	defer closeAuditConn(up)
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -83,8 +83,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer clientConn.Close()
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-	n := relayBidirectional(clientConn, buf, up)
-	p.Policy.logDecision(host, port, addr.String(), "https-connect", "allow", n)
+	relayBidirectional(clientConn, buf, up)
 }
 
 func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,12 +100,12 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad target host", http.StatusBadRequest)
 		return
 	}
-	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "http")
+	up, _, err := p.Policy.DialPinned(r.Context(), host, port, "http")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	defer up.Close()
+	defer closeAuditConn(up)
 
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
@@ -121,7 +120,6 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		p.Policy.logDecision(host, port, addr.String(), "http", "error", 0)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -132,8 +130,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, _ := io.Copy(w, resp.Body)
-	p.Policy.logDecision(host, port, addr.String(), "http", "allow", n)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.
@@ -219,18 +216,17 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
 
-	up, addr, err := p.Policy.DialPinned(ctx, host, port, "socks5")
+	up, _, err := p.Policy.DialPinned(ctx, host, port, "socks5")
 	if err != nil {
 		// 0x02 = connection not allowed by ruleset
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	defer up.Close()
+	defer closeAuditConn(up)
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	n := relayBidirectional(c, br, up)
-	p.Policy.logDecision(host, port, addr.String(), "socks5", "allow", n)
+	relayBidirectional(c, br, up)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
@@ -240,7 +236,7 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		c2u, _ = io.Copy(upstream, clientBuf)
-		if tc, ok := upstream.(*net.TCPConn); ok {
+		if tc, ok := upstream.(interface{ CloseWrite() error }); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
@@ -281,7 +277,14 @@ func (p *EgressProxy) ListenAndServe(ctx context.Context, httpAddr, socksAddr st
 			}
 		}()
 	}
+	var auditFailed <-chan struct{}
+	if p.Policy.Logger != nil {
+		auditFailed = p.Policy.Logger.Failed()
+	}
 	select {
+	case <-auditFailed:
+		_ = p.Close()
+		return p.Policy.Logger.Err()
 	case <-ctx.Done():
 		_ = p.Close()
 		return nil

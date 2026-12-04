@@ -527,7 +527,7 @@ func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
+	tok := s.requestToken(r)
 	if !s.sessionOK(tok) {
 		writeErr(w, 401, "token is invalid or expired")
 		return

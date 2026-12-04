@@ -23,6 +23,8 @@ var wantPublicRoutes = []string{
 	"GET /api/auth/status",
 	"POST /api/auth/init",
 	"POST /api/auth/login",
+	"GET /api/auth/oidc/login",
+	"GET /api/auth/oidc/callback",
 	"POST /api/auth/change-password",
 	"GET /api/health",
 	"GET /api/ready",
@@ -152,7 +154,7 @@ func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
 
 // A route added to the mux without a permission is denied with 403, even
 // with a valid session, and an authenticated route needs a session even when
-// its path falls under the /api/auth/ prefix that requireAuth exempts.
+// its path is outside requireAuth's explicit public-route set.
 // Unknown paths and methods behave as before. The routes go through
 // handlerFor, the same chain Handler builds.
 func TestUntaggedRouteIsForbidden(t *testing.T) {
@@ -163,7 +165,7 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 	}
 	mux := newAPIMux()
 	s.handle(mux, "GET /api/tagged", perm.Authenticated, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-	s.handle(mux, "GET /api/auth/open", perm.Public, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	s.handle(mux, "GET /api/auth/oidc/login", perm.Public, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	reached := false
 	mux.HandleFunc("GET /api/untagged/{id}", func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
@@ -186,10 +188,11 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 	}{
 		{"GET", "/api/tagged", true, 204},
 		{"GET", "/api/tagged", false, 401},
-		{"GET", "/api/auth/open", false, 204},
+		{"GET", "/api/auth/oidc/login", false, 204},
 		{"GET", "/api/untagged/1", true, 403},
 		{"GET", "/api/untagged/1", false, 401},
-		{"GET", "/api/auth/untagged", false, 403},
+		{"GET", "/api/auth/untagged", false, 401},
+		{"GET", "/api/auth/untagged", true, 403},
 		{"GET", "/api/missing", true, 404},
 		{"POST", "/api/tagged", true, 405},
 		{"GET", "/api//tagged", true, 307}, // the mux's own path clean-up redirect, as before
@@ -206,8 +209,8 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		}
 	}
 
-	// "GET /api/{kind}/items/list" matches /api/auth/items/list, which requireAuth
-	// exempts by prefix. The recorded permission still requires a session.
+	// "GET /api/{kind}/items/list" matches /api/auth/items/list, which is not in
+	// requireAuth's explicit public-route set. The recorded permission requires a session.
 	for _, tc := range []struct {
 		bearer bool
 		want   int

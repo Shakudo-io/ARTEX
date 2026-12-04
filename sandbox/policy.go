@@ -2,18 +2,13 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -57,68 +52,6 @@ type EgressLogEntry struct {
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
 	Bytes      int64  `json:"bytes"`
-}
-
-// EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
-type EgressLogger struct {
-	mu     sync.Mutex
-	stdout io.Writer
-	file   *os.File
-	taskID string
-}
-
-// NewEgressLogger creates a logger writing to stdout (or w) and optionally logPath.
-func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-	l := &EgressLogger{taskID: taskID, stdout: stdout}
-	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-			l.file = f
-		}
-	}
-	return l
-}
-
-// Close closes the underlying log file if open.
-func (l *EgressLogger) Close() {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.file != nil {
-		_ = l.file.Close()
-		l.file = nil
-	}
-}
-
-// Log emits one JSONL line to both stdout and the per-task egress.jsonl file.
-func (l *EgressLogger) Log(e EgressLogEntry) {
-	if l == nil {
-		return
-	}
-	if e.TaskID == "" {
-		e.TaskID = l.taskID
-	}
-	if e.TS == "" {
-		e.TS = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	raw, err := json.Marshal(e)
-	if err != nil {
-		return
-	}
-	raw = append(raw, '\n')
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stdout != nil {
-		_, _ = l.stdout.Write(raw)
-	}
-	if l.file != nil {
-		_, _ = l.file.Write(raw)
-	}
 }
 
 // EgressPolicy enforces per-task domain/CIDR allowlists with DNS pinning.
@@ -309,9 +242,14 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
 func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, protocol string) (net.Conn, netip.Addr, error) {
+	if p.Logger != nil {
+		if err := p.Logger.Err(); err != nil {
+			return nil, netip.Addr{}, err
+		}
+	}
 	if port <= 0 || port > 65535 {
-		p.logDecision(host, port, "", protocol, "deny", 0)
-		return nil, netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
+		aerr := p.logDecision(host, port, "", protocol, "deny", 0)
+		return nil, netip.Addr{}, errors.Join(fmt.Errorf("egress denied: invalid port %d", port), aerr)
 	}
 	addr, err := p.ResolveAndCheck(ctx, host)
 	if err != nil {
@@ -319,8 +257,15 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 		if addr.IsValid() {
 			ipStr = addr.String()
 		}
-		p.logDecision(host, port, ipStr, protocol, "deny", 0)
-		return nil, addr, err
+		return nil, addr, errors.Join(err, p.logDecision(host, port, ipStr, protocol, "deny", 0))
+	}
+	var finish func(EgressLogEntry) error
+	entry := EgressLogEntry{TaskID: p.TaskID, Host: host, Port: port, ResolvedIP: addr.String(), Protocol: protocol, Decision: "attempt"}
+	if p.Logger != nil {
+		finish, err = p.Logger.reserve(entry)
+		if err != nil {
+			return nil, addr, err
+		}
 	}
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
@@ -330,15 +275,21 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, "error", 0)
+		if finish != nil {
+			entry.Decision = "error"
+			err = errors.Join(err, finish(entry))
+		}
 		return nil, addr, err
+	}
+	if finish != nil {
+		conn = newAuditedConn(conn, p.Logger, entry, finish)
 	}
 	return conn, addr, nil
 }
 
-func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
+func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) error {
 	if p.Logger != nil {
-		p.Logger.Log(EgressLogEntry{
+		return p.Logger.Log(EgressLogEntry{
 			TaskID:     p.TaskID,
 			Host:       host,
 			Port:       port,
@@ -348,6 +299,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			Bytes:      n,
 		})
 	}
+	return nil
 }
 
 // CheckURL validates a navigation/fetch URL against the task scope allowlist.

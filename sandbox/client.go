@@ -31,13 +31,23 @@ func NewClient(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		http:    &http.Client{Transport: tr},
+		http: &http.Client{
+			Transport: tr,
+			// A runner redirect must neither forward a credential nor turn an
+			// exec into an unrelated GET that appears to have succeeded.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
 	if c == nil || c.baseURL == "" {
 		return fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
+	}
+	u, err := url.Parse(c.baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		// Do not quote the URL: malformed configuration may contain secrets.
+		return fmt.Errorf("%w: invalid runner URL (require HTTP(S), no userinfo, query or fragment)", ErrRunnerUnavailable)
 	}
 	var body io.Reader
 	if reqBody != nil {
@@ -65,6 +75,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		return fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || (resp.StatusCode >= 300 && resp.StatusCode < 400) {
+		return fmt.Errorf("%w: unexpected HTTP %d (redirects are refused)", ErrRunnerUnavailable, resp.StatusCode)
+	}
 
 	// Cap error/JSON reads to 4 MiB (ExecResponse carries <= 2 MiB of stdout+stderr + JSON overhead).
 	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -77,6 +90,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	if resp.StatusCode >= 400 {
 		msg := strings.TrimSpace(string(respRaw))
 		switch resp.StatusCode {
+		case http.StatusInsufficientStorage:
+			return fmt.Errorf("%w: %s", ErrAuditUnavailable, msg)
 		case http.StatusBadRequest:
 			return fmt.Errorf("%w: %s", ErrBadRequest, msg)
 		case http.StatusUnauthorized:
@@ -132,4 +147,11 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
 	return out, err
+}
+
+// AuditMetrics reads task audit usage with the exec credential.
+func (c *Client) AuditMetrics(ctx context.Context) (AuditMetrics, error) {
+	var m AuditMetrics
+	err := c.doJSON(ctx, http.MethodGet, "/v1/audit", nil, &m)
+	return m, err
 }

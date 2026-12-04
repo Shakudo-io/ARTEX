@@ -249,6 +249,10 @@ func verifyJWT(tokenStr string, key []byte, version int64) bool {
 // this process has loaded. A failed version read rejects every token until
 // login reads the counter again.
 func (s *Server) sessionOK(token string) bool {
+	if s.identity != nil {
+		u, _, err := s.identity.user(token)
+		return err == nil && u != nil
+	}
 	if s.pwdState.Load() == pwdUnreadable {
 		return false
 	}
@@ -288,7 +292,14 @@ func jwtSubject(tokenStr string, key []byte) string {
 // approver is who a human decision is recorded for: the subject of the
 // request's session token.
 func (s *Server) approver(r *http.Request) string {
-	tok := extractToken(r)
+	if s.identity != nil {
+		u, _, err := s.identity.user(s.requestToken(r))
+		if err == nil && u != nil {
+			return identityActor(u)
+		}
+		return ""
+	}
+	tok := s.requestToken(r)
 	if !s.sessionOK(tok) {
 		return ""
 	}
@@ -362,17 +373,30 @@ func isLoopbackHost(host string) bool {
 }
 
 // requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt. The session is only ever
+// Only explicit public authentication routes, /api/health and /api/ready are exempt. The session is only ever
 // the bearer token (extractToken), so a foreign page cannot act with the
 // operator's session through a cookie the browser attaches on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for name := range r.Header {
+			if strings.HasPrefix(strings.ToLower(name), "x-auth-request-") || strings.EqualFold(name, "X-Forwarded-User") || strings.EqualFold(name, "X-Forwarded-Email") || strings.EqualFold(name, "X-Forwarded-Groups") {
+				r.Header.Del(name)
+			}
+		}
+		if s.identity != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			if !s.identityCSRF(r) {
+				writeErr(w, 403, "Same-origin request required")
+				return
+			}
+		}
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
+		switch p {
+		case "/api/health", "/api/ready", "/api/auth/status", "/api/auth/init", "/api/auth/login", "/api/auth/oidc/login", "/api/auth/oidc/callback", "/api/auth/change-password":
 			h.ServeHTTP(w, r)
 			return
 		}
-		tok := extractToken(r)
+		tok := s.requestToken(r)
 		if tok == "" {
 			writeErr(w, 401, "Unauthorized")
 			return
@@ -390,6 +414,15 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 // frontend ships the user to /setup to set a password (login/page.tsx); wrapping a
 // database outage in a 200 pushes the user toward overwriting the existing password.
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
+	if s.identity != nil {
+		u, err := s.identity.pg.GetUserByUsername("ARTEX")
+		if err != nil || u == nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"initialized": u.PasswordHash != "", "oidc": true})
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -498,6 +531,10 @@ func (s *Server) checkSetupToken(got string) bool {
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
 // Requires the setup token from the server log.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
+	if s.identity != nil {
+		s.nativePassword(w, r, true)
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -561,11 +598,15 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 // token (this route is under /api/auth/* which requireAuth exempts, so the token
 // is validated here) AND the current password.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
+	if s.identity != nil {
+		s.nativePassword(w, r, false)
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	if !s.sessionOK(extractToken(r)) {
+	if !s.sessionOK(s.requestToken(r)) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
@@ -632,7 +673,7 @@ func (s *Server) passwordChangeWait(r *http.Request) time.Duration {
 		return 0
 	}
 	ip := clientIP(r, s.trustedProxies)
-	tok := pwdLimitTokenPrefix + extractToken(r)
+	tok := pwdLimitTokenPrefix + s.requestToken(r)
 	return max(s.pwdLimit.allow(ip), s.pwdLimit.allow(tok))
 }
 
@@ -641,11 +682,15 @@ func (s *Server) passwordChangeReset(r *http.Request) {
 		return
 	}
 	s.pwdLimit.reset(clientIP(r, s.trustedProxies))
-	s.pwdLimit.reset(pwdLimitTokenPrefix + extractToken(r))
+	s.pwdLimit.reset(pwdLimitTokenPrefix + s.requestToken(r))
 }
 
 // POST /api/auth/login — validates username/password and returns a JWT.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
+	if s.identity != nil {
+		s.nativeLogin(w, r)
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return

@@ -15,6 +15,7 @@ import (
 
 func withSandboxRequired(t *testing.T) {
 	t.Helper()
+	t.Setenv(sandbox.EnvSandboxMode, sandbox.ModeRequired)
 	prev := agent.CurrentSandboxExecutor()
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })

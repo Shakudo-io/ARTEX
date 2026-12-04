@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 var version = "dev"
@@ -48,12 +49,26 @@ func parseDNSList(v string) []string {
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	storage, err := storagequota.LoadClient(os.Getenv("ARTEX_STORAGE_CONTRACT"))
+	if err != nil {
+		return nil, err
+	}
+	kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker))
+	if kind == sandbox.BackendKubernetes {
+		if err := storage.RequireTLS(); err != nil {
+			return nil, err
+		}
+	}
+	auditCfg, err := sandbox.AuditConfigFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
 
-	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
+	switch kind {
 	case sandbox.BackendDocker:
 		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
@@ -61,7 +76,9 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		log.Printf("[runner] backend=docker socket=%s", sock)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			Storage:           storage,
 			SocketPath:        sock,
+			Audit:             auditCfg,
 			WorkerImage:       workerImage,
 			ProxyImage:        proxyImage,
 			WorkspaceRoot:     wsRoot,
@@ -77,6 +94,8 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, err
 		}
+		cfg.Storage = storage
+		cfg.Audit = auditCfg
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
 		b, err := sandbox.NewKubernetesBackend(cfg)
@@ -91,6 +110,22 @@ func buildBackend() (sandbox.Backend, error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "audit-retain" {
+		cfg, err := sandbox.AuditConfigFromEnv()
+		if err == nil {
+			var n int
+			n, err = sandbox.RetainAudit(envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot), cfg, time.Now())
+			log.Printf("[audit] expired logs=%d", n)
+		}
+		if err != nil {
+			log.Printf("[audit] retention failed: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(context.Background(), os.Args[1:], os.Stderr))
+	}
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
 	if token == "" {
 		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
@@ -99,6 +134,19 @@ func main() {
 	backend, err := buildBackend()
 	if err != nil {
 		log.Fatalf("[runner] %v", err)
+	}
+	auditCfg, err := sandbox.AuditConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	audited, err := sandbox.NewAuditBackend(backend, envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot), auditCfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	backend = audited
+	rs, err := sandbox.NewRunnerServer(token, version, backend, sandbox.WithResumeToken(os.Getenv(sandbox.EnvResumeToken)), sandbox.WithDrainToken(os.Getenv(sandbox.EnvDrainToken)))
+	if err != nil {
+		log.Fatalf("[runner] init failed: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -110,10 +158,8 @@ func main() {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
 	}
 
-	rs, err := sandbox.NewRunnerServer(token, version, backend)
-	if err != nil {
-		log.Fatalf("[runner] init failed: %v", err)
-	}
+	go audited.Monitor(ctx)
+
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           rs.Handler(),

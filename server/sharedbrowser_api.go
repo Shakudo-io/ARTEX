@@ -150,7 +150,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
+	tok := s.requestToken(r)
 	if !s.sessionOK(tok) {
 		writeErr(w, 401, "token is invalid or expired")
 		return

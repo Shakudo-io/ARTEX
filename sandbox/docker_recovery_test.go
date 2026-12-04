@@ -10,10 +10,10 @@ import (
 	"testing"
 )
 
-func TestDockerRecoveredWorkerStartsAfterProxyReconciliation(t *testing.T) {
+func TestDockerRecoveredWorkerReplacedAfterProxyReconciliation(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	b := NewDockerBackend(DockerConfig{Storage: fakeStorage(), WorkspaceRoot: root, AuditRoot: root})
 	labels := func(component string) map[string]string {
 		return map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: component}
 	}
@@ -29,10 +29,21 @@ func TestDockerRecoveredWorkerStartsAfterProxyReconciliation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels(ComponentWorker)})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte("{}"))
-		case "DELETE /containers/artex-egress-t1", "POST /networks/egress-net/connect":
+		case "DELETE /containers/old-worker", "DELETE /containers/old-proxy", "DELETE /containers/artex-worker-t1", "DELETE /containers/artex-egress-t1", "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
-			if name := r.URL.Query().Get("name"); name != "artex-egress-t1" {
+			if name := r.URL.Query().Get("name"); name == "artex-worker-t1" {
+				var spec map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+					t.Error(err)
+				}
+				opts := spec["HostConfig"].(map[string]any)["SecurityOpt"].([]any)
+				if len(opts) != 2 {
+					t.Error("replacement lacks seccomp")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "new-worker"})
+				return
+			} else if name != "artex-egress-t1" {
 				t.Errorf("unexpected container creation: %s", name)
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -41,13 +52,13 @@ func TestDockerRecoveredWorkerStartsAfterProxyReconciliation(t *testing.T) {
 		case "POST /containers/new-proxy/start":
 			proxyStarted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /containers/old-worker/start":
+		case "POST /containers/new-worker/start":
 			if !proxyStarted.Load() {
 				t.Error("worker started before the proxy was reconciled")
 			}
 			workerStarted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /containers/old-worker/exec":
+		case "POST /containers/new-worker/exec":
 			if !workerStarted.Load() {
 				http.Error(w, "worker is not running", http.StatusConflict)
 				return

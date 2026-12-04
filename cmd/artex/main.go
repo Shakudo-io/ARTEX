@@ -131,6 +131,9 @@ func run() int {
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	)
 	flag.Parse()
+	if os.Getenv("ARTEX_START_DRAINED") == "true" {
+		return runPanelRecovery(context.Background(), *dataDir, os.Stderr)
+	}
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
@@ -204,35 +207,27 @@ func run() int {
 		TrustedProxies:    trustedAddrs,
 	})
 
-	// Agent processes run as the executor identity, never as the server's root (see
-	// server/execpriv.go). An explicit option that cannot be applied stops the start.
-	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
+	sandboxCfg, err := sandbox.PanelConfigFromEnv()
 	if err != nil {
-		slog.Error("[config] resolve exec privilege failed", "err", err)
+		slog.Error("[sandbox] invalid configuration", "err", err)
 		return 1
 	}
-	if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
-		slog.Error("[config] prepare exec privilege failed", "err", err)
+	var sandboxClient server.SandboxClient
+	if sandboxCfg.Mode == sandbox.ModeRequired {
+		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
+	}
+	// Lock keys before any store opens. Required mode never installs a local
+	// Bash shim or runs the legacy probe, which needs a root privilege drop.
+	if err := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir)); err != nil {
+		slog.Error("[config] lock down keys failed", "err", err)
 		return 1
 	}
-	if err := server.InstallBashShim(priv); err != nil {
-		slog.Error("[config] install bash shim failed", "err", err)
-		return 1
-	}
-	// Tighten an existing key directory before running the isolation self-test:
-	// a host bind mount (typically 0755) masks the image's 0700.
-	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir))
-	// Before the stores open and any agent runs: check that the isolation above holds
-	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
-	// (or -dev-insecure-no-isolation) is explicitly set.
-	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
-		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+	priv, isolation, err := preparePanelIsolation(context.Background(), sandboxCfg, sandboxClient, panelIsolationOptions{
+		execUID: *execUID, execGID: *execGID,
+		execExplicit:    flagWasSet("exec-uid") || flagWasSet("exec-gid"),
+		allowUnisolated: *devNoIsolation, sharedBrowser: *sharedBrowser,
+		targets: server.IsolationTargets{DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn},
 	})
-	if keyLockErr != nil {
-		selfTest = errors.Join(keyLockErr, selfTest)
-	}
-	allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
-	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
 	if err != nil {
 		slog.Error("[config] enforce isolation failed", "err", err)
 		return 1
@@ -263,26 +258,17 @@ func run() int {
 	}
 	server.LogSecurityStartupWarnings(postureCheck)
 
-	sandboxCfg, err := sandbox.PanelConfigFromEnv()
-	if err != nil {
-		slog.Error("[sandbox] invalid configuration", "err", err)
-		return 1
-	}
-	var sandboxClient server.SandboxClient
-	if sandboxCfg.Mode == sandbox.ModeRequired {
-		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
-		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
-		h, herr := sandboxClient.Health(hctx)
-		hcancel()
-		if herr != nil || !h.OK || !h.Docker {
-			slog.Warn("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable; tasks will be refused until artex-runner is healthy", "runner_url", sandboxCfg.RunnerURL, "err", herr)
-		} else {
-			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
+	// Capture lifecycle credentials before Server.New scrubs child environments.
+	var controlSrv *http.Server
+	drainToken, resumeToken, execToken := os.Getenv(sandbox.EnvDrainToken), os.Getenv(sandbox.EnvResumeToken), os.Getenv(sandbox.EnvRunnerToken)
+	if drainToken != "" || resumeToken != "" {
+		handler, err := server.NewLifecycleControlHandler(mgr, *dataDir, sandboxCfg.RunnerURL, drainToken, resumeToken, execToken)
+		if err != nil {
+			slog.Error("lifecycle control configuration failed")
+			return 1
 		}
-	} else {
-		server.LogSandboxOffBanner()
+		controlSrv = &http.Server{Addr: ":8790", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second}
 	}
-
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
@@ -302,6 +288,14 @@ func run() int {
 		}
 	}()
 
+	if controlSrv != nil {
+		go func() {
+			if err := controlSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("lifecycle listener failed")
+				shutdown(err)
+			}
+		}()
+	}
 	// Wait for a stop signal.
 	<-ctx.Done()
 
@@ -311,6 +305,9 @@ func run() int {
 	// is still writing.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	httpErr := httpSrv.Shutdown(shutdownCtx)
+	if controlSrv != nil {
+		httpErr = errors.Join(httpErr, controlSrv.Shutdown(shutdownCtx))
+	}
 	cancel()
 	if httpErr != nil {
 		slog.Error("http shutdown failed", "err", httpErr)

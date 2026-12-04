@@ -1,0 +1,499 @@
+{
+  "proxy": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "annotations": {
+        "artex.scope_hash": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+        "artex.task": "admission-fixture"
+      },
+      "labels": {
+        "artex.component": "egress-proxy",
+        "artex.managed_by": "artex-runner",
+        "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+      },
+      "name": "artex-p-170e815ec7276984d84b7605f0874b85-123abc"
+    },
+    "spec": {
+      "automountServiceAccountToken": false,
+      "containers": [
+        {
+          "env": [
+            {
+              "name": "ARTEX_TASK_ID",
+              "value": "admission-fixture"
+            },
+            {
+              "name": "ARTEX_SCOPE_DOMAINS",
+              "value": ""
+            },
+            {
+              "name": "ARTEX_SCOPE_CIDRS",
+              "value": ""
+            },
+            {
+              "name": "ARTEX_PROXY_PORT",
+              "value": "3128"
+            },
+            {
+              "name": "ARTEX_SOCKS_PORT",
+              "value": "1080"
+            },
+            {
+              "name": "ARTEX_EGRESS_LOG_PATH",
+              "value": "/audit/egress.jsonl"
+            },
+            {
+              "name": "ARTEX_AUDIT_MAX_BYTES",
+              "value": "67108864"
+            },
+            {
+              "name": "ARTEX_AUDIT_RETENTION",
+              "value": "168h0m0s"
+            },
+            {
+              "name": "ARTEX_NEVER_CIDRS",
+              "value": "0.0.0.0/8,127.0.0.0/8,169.254.0.0/16,168.63.129.16/32,100.100.100.200/32,::/128,::1/128,::ffff:0.0.0.0/96,fe80::/10,fd00:ec2::254/128,fd20:ce::254/128,64:ff9b::a9fe:0/112,10.43.0.1/32"
+            }
+          ],
+          "image": "example.invalid/artex-egress-proxy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "egress-proxy",
+          "ports": [
+            {
+              "containerPort": 3128,
+              "name": "http-proxy",
+              "protocol": "TCP"
+            },
+            {
+              "containerPort": 1080,
+              "name": "socks",
+              "protocol": "TCP"
+            }
+          ],
+          "readinessProbe": {
+            "periodSeconds": 2,
+            "tcpSocket": {
+              "port": 3128
+            }
+          },
+          "resources": {
+            "limits": {
+              "cpu": "500m",
+              "memory": "256Mi"
+            },
+            "requests": {
+              "cpu": "50m",
+              "memory": "32Mi"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/audit",
+              "name": "data",
+              "subPath": "egress-audit/admission-fixture"
+            }
+          ]
+        }
+      ],
+      "dnsConfig": {
+        "options": [
+          {
+            "name": "ndots",
+            "value": "1"
+          }
+        ]
+      },
+      "enableServiceLinks": false,
+      "hostIPC": false,
+      "hostNetwork": false,
+      "hostPID": false,
+      "restartPolicy": "Always",
+      "securityContext": {
+        "runAsGroup": 10001,
+        "runAsNonRoot": true,
+        "runAsUser": 10001,
+        "seccompProfile": {
+          "localhostProfile": "artex/quota-v1.json",
+          "type": "Localhost"
+        }
+      },
+      "serviceAccountName": "artex-task",
+      "shareProcessNamespace": false,
+      "terminationGracePeriodSeconds": 5,
+      "volumes": [
+        {
+          "name": "data",
+          "persistentVolumeClaim": {
+            "claimName": "artex-data"
+          }
+        }
+      ]
+    }
+  },
+  "proxy-policy": {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "annotations": {
+        "artex.task": "admission-fixture"
+      },
+      "labels": {
+        "artex.component": "egress-proxy",
+        "artex.managed_by": "artex-runner",
+        "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+      },
+      "name": "artex-p-170e815ec7276984d84b7605f0874b85"
+    },
+    "spec": {
+      "egress": [
+        {
+          "ports": [
+            {
+              "port": 53,
+              "protocol": "UDP"
+            },
+            {
+              "port": 53,
+              "protocol": "TCP"
+            }
+          ],
+          "to": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "kube-system"
+                }
+              },
+              "podSelector": {
+                "matchLabels": {
+                  "k8s-app": "kube-dns"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "to": [
+            {
+              "ipBlock": {
+                "cidr": "0.0.0.0/0",
+                "except": [
+                  "0.0.0.0/8",
+                  "10.0.0.0/8",
+                  "100.64.0.0/10",
+                  "100.100.100.200/32",
+                  "127.0.0.0/8",
+                  "168.63.129.16/32",
+                  "169.254.0.0/16",
+                  "172.16.0.0/12",
+                  "192.168.0.0/16",
+                  "224.0.0.0/4",
+                  "240.0.0.0/4"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "artex.component": "worker",
+                  "artex.managed_by": "artex-runner",
+                  "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "port": 3128,
+              "protocol": "TCP"
+            },
+            {
+              "port": 1080,
+              "protocol": "TCP"
+            }
+          ]
+        }
+      ],
+      "podSelector": {
+        "matchLabels": {
+          "artex.component": "egress-proxy",
+          "artex.managed_by": "artex-runner",
+          "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+        }
+      },
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  "service": {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "annotations": {
+        "artex.task": "admission-fixture"
+      },
+      "labels": {
+        "artex.component": "egress-proxy",
+        "artex.managed_by": "artex-runner",
+        "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+      },
+      "name": "artex-p-170e815ec7276984d84b7605f0874b85"
+    },
+    "spec": {
+      "ports": [
+        {
+          "name": "http-proxy",
+          "port": 3128,
+          "protocol": "TCP",
+          "targetPort": 3128
+        },
+        {
+          "name": "socks",
+          "port": 1080,
+          "protocol": "TCP",
+          "targetPort": 1080
+        }
+      ],
+      "selector": {
+        "artex.component": "egress-proxy",
+        "artex.managed_by": "artex-runner",
+        "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+      },
+      "type": "ClusterIP"
+    }
+  },
+  "worker": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "annotations": {
+        "artex.task": "admission-fixture"
+      },
+      "labels": {
+        "artex.component": "worker",
+        "artex.managed_by": "artex-runner",
+        "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+      },
+      "name": "artex-w-170e815ec7276984d84b7605f0874b85-abcdef"
+    },
+    "spec": {
+      "automountServiceAccountToken": false,
+      "containers": [
+        {
+          "command": [
+            "/usr/local/bin/artex-exec-wrap",
+            "--init"
+          ],
+          "env": [
+            {
+              "name": "PATH",
+              "value": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            },
+            {
+              "name": "HOME",
+              "value": "/home/exec"
+            },
+            {
+              "name": "LANG",
+              "value": "C.UTF-8"
+            },
+            {
+              "name": "TERM",
+              "value": "xterm"
+            },
+            {
+              "name": "HTTP_PROXY",
+              "value": "http://10.96.0.10:3128"
+            },
+            {
+              "name": "HTTPS_PROXY",
+              "value": "http://10.96.0.10:3128"
+            },
+            {
+              "name": "ALL_PROXY",
+              "value": "socks5h://10.96.0.10:1080"
+            },
+            {
+              "name": "NO_PROXY",
+              "value": "localhost,127.0.0.1"
+            },
+            {
+              "name": "http_proxy",
+              "value": "http://10.96.0.10:3128"
+            },
+            {
+              "name": "https_proxy",
+              "value": "http://10.96.0.10:3128"
+            },
+            {
+              "name": "all_proxy",
+              "value": "socks5h://10.96.0.10:1080"
+            },
+            {
+              "name": "no_proxy",
+              "value": "localhost,127.0.0.1"
+            }
+          ],
+          "image": "example.invalid/artex-worker@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "worker",
+          "resources": {
+            "limits": {
+              "cpu": "2",
+              "ephemeral-storage": "1Gi",
+              "memory": "2Gi"
+            },
+            "requests": {
+              "cpu": "100m",
+              "memory": "128Mi"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/workspace",
+              "name": "data",
+              "subPath": "tasks/admission-fixture"
+            },
+            {
+              "mountPath": "/tmp",
+              "name": "tmp"
+            },
+            {
+              "mountPath": "/home/exec",
+              "name": "home"
+            }
+          ],
+          "workingDir": "/workspace"
+        }
+      ],
+      "dnsConfig": {
+        "nameservers": [
+          "127.0.0.1"
+        ]
+      },
+      "dnsPolicy": "None",
+      "enableServiceLinks": false,
+      "hostIPC": false,
+      "hostNetwork": false,
+      "hostPID": false,
+      "restartPolicy": "Always",
+      "securityContext": {
+        "runAsGroup": 10001,
+        "runAsNonRoot": true,
+        "runAsUser": 10001,
+        "seccompProfile": {
+          "localhostProfile": "artex/quota-v1.json",
+          "type": "Localhost"
+        }
+      },
+      "serviceAccountName": "artex-task",
+      "shareProcessNamespace": false,
+      "terminationGracePeriodSeconds": 5,
+      "volumes": [
+        {
+          "name": "data",
+          "persistentVolumeClaim": {
+            "claimName": "artex-data"
+          }
+        },
+        {
+          "emptyDir": {
+            "medium": "Memory",
+            "sizeLimit": "512Mi"
+          },
+          "name": "tmp"
+        },
+        {
+          "emptyDir": {
+            "medium": "Memory",
+            "sizeLimit": "128Mi"
+          },
+          "name": "home"
+        }
+      ]
+    }
+  },
+  "worker-policy": {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "annotations": {
+        "artex.task": "admission-fixture"
+      },
+      "labels": {
+        "artex.component": "worker",
+        "artex.managed_by": "artex-runner",
+        "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+      },
+      "name": "artex-w-170e815ec7276984d84b7605f0874b85"
+    },
+    "spec": {
+      "egress": [
+        {
+          "ports": [
+            {
+              "port": 3128,
+              "protocol": "TCP"
+            },
+            {
+              "port": 1080,
+              "protocol": "TCP"
+            }
+          ],
+          "to": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "artex.component": "egress-proxy",
+                  "artex.managed_by": "artex-runner",
+                  "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "ingress": [],
+      "podSelector": {
+        "matchLabels": {
+          "artex.component": "worker",
+          "artex.managed_by": "artex-runner",
+          "artex.task_hash": "170e815ec7276984d84b7605f0874b85"
+        }
+      },
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  }
+}

@@ -1,5 +1,9 @@
 # ARTEX Sandbox MVP (`docker-compose.sandbox.yml`)
 
+Runner storage admission requires the trusted XFS allocator. See the
+[storage-side deployment and mTLS contract](storage-quota-service.md) for
+Kubernetes RWX storage and the local Docker Unix-socket configuration.
+
 The sandbox overlay separates the privileged **panel** (`artex`, holding
 PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
 from disposable per-task **worker** containers (`artex-worker:local`).
@@ -61,9 +65,11 @@ required.
 
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 
-Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If
-`artex-runner` is unavailable, ARTEX refuses to start new tasks and pauses
-running tasks rather than falling back to local execution on the panel.
+`ARTEX_SANDBOX` defaults to **`required`**. Before opening stores or starting
+listeners, the panel requires a runner URL, an exec token and a successful
+authenticated `/v1/health` response with both `ok` and `docker` true. Missing or
+unavailable sandbox configuration stops startup. After startup, runner failure
+refuses new tasks and pauses running tasks without local fallback.
 
 To opt out explicitly in development (degraded mode — logs a prominent startup
 warning banner and records `sandbox=off` in every task event log):
@@ -71,6 +77,38 @@ warning banner and records `sandbox=off` in every task event log):
 ```bash
 ARTEX_SANDBOX=off
 ```
+
+### Non-root panel posture
+
+Required mode works without a local privilege drop. It does not install the
+local Bash shim or run the root-oriented local isolation probe. Leave
+`ARTEX_ALLOW_UNISOLATED` unset; required mode rejects that environment override,
+`-dev-insecure-no-isolation`, explicit `-exec-uid`/`-exec-gid` flags and the local
+`-shared-browser` option. Explicit `ARTEX_SANDBOX=off` deployments retain their
+existing local isolation checks.
+
+Provision writable data, keys and temporary directories for the panel's UID.
+Shared task volumes must also be writable by worker UID/GID `10001:10001`;
+running the panel as that identity avoids a dependency on chown. Existing root
+Docker panels retain workspace ownership and file-tool identity preparation.
+Runner backend selection and worker/proxy security contexts are unchanged.
+
+The executable boundaries are:
+
+| Path | Required-mode behavior |
+| --- | --- |
+| Chat, planner, worker, main-agent and capture sessions | All use `agent.newSession`; background-task and interactive-shell tools are excluded, and Bash is wrapped at the final session boundary. The connection probe has an explicit empty tool list and disables background tools. |
+| Bash and custom command tools | `agent.ExecInSandbox` sends execution to the runner. Missing executor, task context or runner refuses execution. |
+| Custom Python tools | Stage code and JSON in the confined task workspace, then invoke worker `python3` through the runner. No panel interpreter is needed. The local Python executor independently refuses required mode. |
+| Read, Write, Edit, MultiEdit, LS, Glob, Grep | Pure Go operations through the run directory's `os.Root`; no subprocess. Absolute/traversal/symlink escapes and hard-linked regular files are refused. Linux file identity adds protection where available. |
+| MCP stdio | Blocked at `connectMCP`, including discovery, agent augmentation and management callers. HTTP/SSE keep their existing transport checks. Remote stdio hosting is not implemented. |
+| Shared Chromium | The local launch boundary refuses required mode. A remote browser service needs its own deployment and egress review. |
+
+The persistent lifecycle admission gate still precedes task readiness and every
+runner exec. Startup readiness does not resume a drained deployment. Readiness
+proves backend connectivity, not admission policies, images, writable mounts or
+NetworkPolicy enforcement. Live-cluster, image packaging and persistent-write
+budget work remain separate WP1/deployment gates.
 
 ### Tool availability in required mode
 
@@ -95,6 +133,57 @@ retest uses a new workspace. Follow-up discussion of a completed retest and
 ordinary standalone chats do not gain sandbox execution context (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
+
+### Runner readiness and liveness on Kubernetes
+
+For the Kubernetes backend's namespace Roles, dedicated reaper identity and
+runner-scoped Kubernetes 1.30+ admission policy, see the
+[RBAC and admission examples](examples/kubernetes/README.md). Their offline
+fixtures validate generated task objects and CONNECT exec restrictions; live
+cluster validation remains a deployment gate.
+
+Run `/usr/local/bin/artex-runner healthcheck` as an exec readiness probe. It calls
+authenticated `GET /v1/health` with a two-second deadline and requires both `ok`
+and `docker` to be true. `docker` is the legacy API field for backend connectivity;
+with `ARTEX_RUNNER_BACKEND=kubernetes` it reports Kubernetes API connectivity.
+This checks connectivity, not worker images, admission rules or NetworkPolicy
+enforcement; task creation still performs its own isolation checks.
+
+The command reads `ARTEX_RUNNER_TOKEN` from the environment. If absent, it uses
+`ARTEX_RESUME_TOKEN`, so a future resume Job can check health without an exec
+credential. The runner accepts the optional resume token for health only; task
+exec, kill and delete still require the runner token. Equal nonempty runner and
+resume tokens are rejected at runner startup. Drain/resume endpoints and Jobs
+are not implemented by this readiness change.
+
+The default probe URL is `http://127.0.0.1:8789`. Set `ARTEX_RUNNER_URL` explicitly
+when checking a different listener or the internal runner Service. Panel and
+runner must receive the same retained `ARTEX_RUNNER_TOKEN`; the panel must set
+`ARTEX_RUNNER_URL` to that Service. Runner URLs must use HTTP(S) without userinfo,
+query strings or fragments. The client ignores ambient HTTP proxies and refuses
+redirects. Probe failures produce fixed diagnostics without printing URLs,
+tokens or response bodies. No token is passed as a command-line argument.
+
+Use TCP liveness to detect a stopped listener independently of backend readiness:
+
+```yaml
+readinessProbe:
+  exec:
+    command: ["/usr/local/bin/artex-runner", "healthcheck"]
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+livenessProbe:
+  tcpSocket:
+    port: 8789
+  periodSeconds: 10
+  timeoutSeconds: 1
+  failureThreshold: 3
+```
+
+This fragment belongs on the runner container. Keep its Service internal. The
+probe command constructs no backend, accesses no Kubernetes credentials, and
+works as a non-root process; it does not certify non-root panel startup.
 
 ## Security Hardening Notes
 

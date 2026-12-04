@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 // The shared browser.
@@ -406,6 +408,9 @@ func (b *sharedBrowser) IssueMCPEndpoint(holder string) (endpoint string, revoke
 }
 
 func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string) error {
+	if agent.SandboxRequired() {
+		return errors.New("local shared browser is unavailable while ARTEX_SANDBOX=required")
+	}
 	exe := b.cfg.Executable
 	if exe == "" {
 		var err error

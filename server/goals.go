@@ -126,6 +126,15 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
+	err = s.m.withLifecycleActive(s.ctx, func() error {
+		var admissionErr error
+		queued, admissionErr = s.admitTaskActive(t, mode, requirePaused, blockTimeoutRevive)
+		return admissionErr
+	})
+	return queued, err
+}
+
+func (s *Server) admitTaskActive(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -290,6 +299,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 }
 
 func (s *Server) reconcileConcurrency() {
+	if s.m.checkLifecycleActive(s.ctx) != nil {
+		return
+	}
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
 	enabled, limit := s.m.ConcurrencyLimit()

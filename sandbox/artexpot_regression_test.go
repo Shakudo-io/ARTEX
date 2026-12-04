@@ -38,7 +38,7 @@ func TestArtexPotArtifactClassesStayContained(t *testing.T) {
 	auditRoot := t.TempDir()
 	_ = os.Chmod(wsRoot, 0o755)
 	_ = os.Chmod(auditRoot, 0o755)
-	backend := NewDockerBackend(DockerConfig{
+	backend := NewDockerBackend(DockerConfig{Storage: fakeStorage(),
 		SocketPath:        "/var/run/docker.sock",
 		WorkerImage:       DefaultWorkerImage,
 		ProxyImage:        DefaultProxyImage,

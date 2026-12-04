@@ -15,6 +15,7 @@ const (
 	EnvSandboxMode   = "ARTEX_SANDBOX"
 	EnvRunnerURL     = "ARTEX_RUNNER_URL"
 	EnvRunnerToken   = "ARTEX_RUNNER_TOKEN"
+	EnvResumeToken   = "ARTEX_RESUME_TOKEN"
 	EnvWorkerImage   = "ARTEX_WORKER_IMAGE"
 	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
 	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"
@@ -150,5 +151,5 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 
 // IsUnavailable reports whether err indicates the sandbox runner or Docker cannot be reached.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable)
+	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable) || errors.Is(err, ErrAuditUnavailable)
 }

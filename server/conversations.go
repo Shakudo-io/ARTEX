@@ -413,6 +413,10 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 // background (steps stream to conversation_activities, polled by the client). One
 // in-flight turn per conversation.
 func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Request) {
+	if s.m.checkLifecycleActive(r.Context()) != nil {
+		writeErr(w, 409, "panel lifecycle blocks execution")
+		return
+	}
 	pg, c, ok := s.convByID(w, r)
 	if !ok {
 		return
@@ -658,7 +662,7 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
-	if s.m.pg == nil || s.chatAgentRef() == nil {
+	if s.m.pg == nil || s.chatAgentRef() == nil || s.m.checkLifecycleActive(s.ctx) != nil {
 		return
 	}
 	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
@@ -683,7 +687,7 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 // launched run re-pumps on completion (runAndPump) to fill the freed slot. Caller
 // holds queueMu.
 func (s *Server) pumpLocked(agentKey string) {
-	if s.ctx.Err() != nil {
+	if s.ctx.Err() != nil || s.m.checkLifecycleActive(s.ctx) != nil {
 		return
 	}
 	cfg := s.triggerCfg[agentKey]

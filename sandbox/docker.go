@@ -12,24 +12,27 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 // DockerConfig configures the DockerBackend for artex-runner.
 type DockerConfig struct {
+	Storage           storagequota.Admitter
+	Audit             AuditConfig
 	SocketPath        string // default /var/run/docker.sock
 	WorkerImage       string // default artex-worker:local
 	ProxyImage        string // default artex-egress-proxy:local
 	WorkspaceRoot     string // panel/runner path, default /app/data/tasks
-	HostWorkspaceRoot string // host path used in Docker bind mounts (defaults to WorkspaceRoot)
+	HostWorkspaceRoot string // legacy configuration; admitted storage authority supplies bind paths
 	AuditRoot         string // proxy-only egress audit log dir (never mounted into worker)
-	HostAuditRoot     string // host path used in Docker bind mounts for AuditRoot
+	HostAuditRoot     string // legacy configuration; admitted storage authority supplies bind paths
 	TaskNetPrefix     string // default artex-task-
 	EgressNet         string // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
@@ -47,6 +50,7 @@ type taskContainers struct {
 	proxyID   string
 	netName   string
 	scopeHash string
+	recovered bool // recovered containers predate this process and must receive the current storage/seccomp contract
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -76,6 +80,9 @@ type DockerBackend struct {
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
 func NewDockerBackend(cfg DockerConfig) *DockerBackend {
+	if cfg.Audit == (AuditConfig{}) {
+		cfg.Audit = DefaultAuditConfig()
+	}
 	if cfg.SocketPath == "" {
 		cfg.SocketPath = "/var/run/docker.sock"
 	}
@@ -196,7 +203,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		}
 		tc := b.tasks[tid]
 		if tc == nil {
-			tc = &taskContainers{taskID: tid, netName: b.cfg.TaskNetPrefix + tid}
+			tc = &taskContainers{taskID: tid, netName: b.cfg.TaskNetPrefix + tid, recovered: true}
 			b.tasks[tid] = tc
 		}
 		switch c.Labels[LabelComponent] {
@@ -351,86 +358,8 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 	return out.ID, nil
 }
 
-func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostWorkspaceRoot) && b.cfg.HostWorkspaceRoot != b.cfg.WorkspaceRoot {
-		return b.cfg.HostWorkspaceRoot
-	}
-	// When running inside Docker (artex-runner container), inspect our own container
-	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanWS := filepath.Clean(b.cfg.WorkspaceRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanWS && m.Source != "" {
-							b.cfg.HostWorkspaceRoot = m.Source
-							return m.Source
-						}
-					}
-				}
-			}
-		}
-	}
-	if abs, err := filepath.Abs(b.cfg.HostWorkspaceRoot); err == nil {
-		return abs
-	}
-	return b.cfg.HostWorkspaceRoot
-}
-
-func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostAuditRoot) && b.cfg.HostAuditRoot != b.cfg.AuditRoot {
-		return b.cfg.HostAuditRoot
-	}
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanAudit := filepath.Clean(b.cfg.AuditRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanAudit && m.Source != "" {
-							b.cfg.HostAuditRoot = m.Source
-							return m.Source
-						}
-					}
-				}
-			}
-		}
-	}
-	if abs, err := filepath.Abs(b.cfg.HostAuditRoot); err == nil {
-		return abs
-	}
-	return b.cfg.HostAuditRoot
-}
-
-func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
-	return filepath.Join(b.resolveHostWorkspaceRoot(ctx), taskID)
-}
-
 func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
-}
-
-func (b *DockerBackend) hostAuditDir(ctx context.Context, taskID string) string {
-	return filepath.Join(b.resolveHostAuditRoot(ctx), taskID)
 }
 
 func (b *DockerBackend) localAuditDir(taskID string) string {
@@ -463,6 +392,28 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
 	}
 
+	if b.cfg.Storage == nil {
+		return nil, storagequota.ErrUnavailable
+	}
+	allocation, err := b.cfg.Storage.Admit(ctx, taskID, b.localTaskDir(taskID), b.localAuditDir(taskID))
+	if err != nil {
+		return nil, err
+	}
+
+	// Labels alone cannot prove a recovered container uses the current profile
+	// or quota-backed bind mounts. Replace both consumers before executing.
+	if tc.recovered {
+		for _, id := range []*string{&tc.workerID, &tc.proxyID} {
+			if *id != "" {
+				if err := b.removeContainer(ctx, *id); err != nil {
+					return nil, err
+				}
+				*id = ""
+			}
+		}
+		tc.recovered = false
+	}
+
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
 	proxyName := "artex-egress-" + taskID
@@ -483,21 +434,6 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				return tc, nil
 			}
 		}
-	}
-
-	// Prepare per-task workspace directory (owned by 10001:10001 when running as root)
-	// and separate proxy-only audit directory (NEVER mounted into the worker).
-	localDir := b.localTaskDir(taskID)
-	if err := os.MkdirAll(localDir, 0o775); err != nil {
-		log.Printf("[runner] mkdir %s: %v", localDir, err)
-	} else {
-		_ = os.Chown(localDir, WorkerUID, WorkerGID)
-	}
-	localAudit := b.localAuditDir(taskID)
-	if err := os.MkdirAll(localAudit, 0o775); err != nil {
-		log.Printf("[runner] mkdir audit %s: %v", localAudit, err)
-	} else {
-		_ = os.Chown(localAudit, WorkerUID, WorkerGID)
 	}
 
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
@@ -521,6 +457,8 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+				EnvAuditMaxBytes + "=" + strconv.FormatInt(b.cfg.Audit.MaxBytes, 10),
+				EnvAuditRetention + "=" + b.cfg.Audit.Retention.String(),
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
@@ -530,12 +468,12 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
 				"CapDrop":        []string{"ALL"},
-				"SecurityOpt":    []string{"no-new-privileges:true"},
+				"SecurityOpt":    []string{"no-new-privileges:true", "seccomp=" + storagequota.SeccompProfile()},
 				"PidsLimit":      int64(128),
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
-				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+				"Binds":          []string{allocation.HostAudit + ":/audit:rw"},
 			},
 		}
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
@@ -598,7 +536,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
 				"CapDrop":        []string{"ALL"},
-				"SecurityOpt":    []string{"no-new-privileges:true"},
+				"SecurityOpt":    []string{"no-new-privileges:true", "seccomp=" + storagequota.SeccompProfile()},
 				"PidsLimit":      int64(512),
 				"Memory":         int64(2 << 30),
 				"NanoCpus":       int64(2_000_000_000),
@@ -606,7 +544,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 					"/tmp":       "rw,noexec,nosuid,size=512m",
 					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds":       []string{allocation.HostWorkspace + ":/workspace:rw"},
 				"NetworkMode": netName,
 			},
 		}
@@ -642,6 +580,9 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
+	if err := b.cfg.Audit.Validate(); err != nil {
+		return ExecResponse{}, err
+	}
 	start := time.Now()
 	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
 	if err != nil {

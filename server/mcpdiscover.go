@@ -23,6 +23,9 @@ type mcpClient interface {
 
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
 func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
+	if sandboxBlocksStdioMCP(m) {
+		return nil, fmt.Errorf("stdio MCP servers cannot run on the panel while ARTEX_SANDBOX=required")
+	}
 	switch m.Transport {
 	case "stdio":
 		if m.Command == "" {

@@ -156,6 +156,7 @@ func TestSandboxHTTPToolAllowsInScopeURL(t *testing.T) {
 // Sandbox off: the tool behaves as before, a loopback URL with no task scope
 // and a redirect to another loopback host both go through.
 func TestHTTPToolSandboxOffUnchanged(t *testing.T) {
+	t.Setenv(sandbox.EnvSandboxMode, sandbox.ModeOff)
 	prev := agent.CurrentSandboxExecutor()
 	agent.SetSandboxExecutor(nil)
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })

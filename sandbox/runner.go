@@ -10,6 +10,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 // Backend is the container lifecycle backend used by RunnerServer (DockerBackend in production,
@@ -25,14 +27,26 @@ type Backend interface {
 
 // RunnerServer implements the pinned HTTP API from CONTRACT.md §3.
 type RunnerServer struct {
-	token   string
-	version string
-	backend Backend
-	mux     *http.ServeMux
+	token       string
+	resumeToken string
+	drainToken  string
+	gate        execGate
+	version     string
+	backend     Backend
+	mux         *http.ServeMux
+}
+
+// RunnerOption configures an optional runner capability.
+type RunnerOption func(*RunnerServer)
+
+// WithResumeToken permits a separate credential for runner health and resume. It never
+// grants task execution, kill or delete access. Empty leaves this access disabled.
+func WithResumeToken(token string) RunnerOption {
+	return func(rs *RunnerServer) { rs.resumeToken = strings.TrimSpace(token) }
 }
 
 // NewRunnerServer builds an authenticated RunnerServer. Empty token is refused.
-func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, error) {
+func NewRunnerServer(token, version string, backend Backend, opts ...RunnerOption) (*RunnerServer, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("ARTEX_RUNNER_TOKEN is required")
@@ -46,7 +60,31 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		backend: backend,
 		mux:     http.NewServeMux(),
 	}
-	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
+	for _, opt := range opts {
+		opt(rs)
+	}
+	if rs.drainToken != "" && (rs.drainToken == rs.token || rs.drainToken == rs.resumeToken) {
+		return nil, errors.New("ARTEX_DRAIN_TOKEN must differ from exec and resume tokens")
+	}
+	if rs.resumeToken != "" && rs.resumeToken == rs.token {
+		return nil, errors.New("ARTEX_RESUME_TOKEN must differ from ARTEX_RUNNER_TOKEN")
+	}
+	rs.mux.HandleFunc("POST /v1/drain", rs.withTokens(rs.handleGate(true), rs.drainToken))
+	rs.mux.HandleFunc("POST /v1/resume", rs.withTokens(rs.handleGate(false), rs.resumeToken))
+	rs.mux.HandleFunc("GET /v1/audit", rs.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := rs.backend.(interface{ AuditMetrics() (AuditMetrics, error) })
+		if !ok {
+			writeRunnerErr(w, http.StatusServiceUnavailable, "audit accounting unavailable")
+			return
+		}
+		m, err := b.AuditMetrics()
+		if err != nil {
+			rs.writeBackendErr(w, err)
+			return
+		}
+		writeRunnerJSON(w, http.StatusOK, m)
+	}))
+	rs.mux.HandleFunc("GET /v1/health", rs.withTokens(rs.handleHealth, rs.token, rs.resumeToken))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -57,6 +95,10 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 func (rs *RunnerServer) Handler() http.Handler { return rs.mux }
 
 func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return rs.withTokens(next, rs.token)
+}
+
+func (rs *RunnerServer) withTokens(next http.HandlerFunc, tokens ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		if !strings.HasPrefix(auth, "Bearer ") {
@@ -64,7 +106,13 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		got := strings.TrimPrefix(auth, "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(rs.token)) != 1 {
+		matched := 0
+		for _, token := range tokens {
+			if token != "" {
+				matched |= subtle.ConstantTimeCompare([]byte(got), []byte(token))
+			}
+		}
+		if matched != 1 {
 			writeRunnerErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return
 		}
@@ -113,7 +161,13 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
 	}
-	res, err := rs.backend.Exec(r.Context(), taskID, req)
+	ctx, done, ok := rs.gate.admit(r.Context())
+	if !ok {
+		writeRunnerErr(w, 409, "runner drained")
+		return
+	}
+	defer done()
+	res, err := rs.backend.Exec(ctx, taskID, req)
 	if err != nil {
 		rs.writeBackendErr(w, err)
 		return
@@ -149,6 +203,10 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, storagequota.ErrUnavailable), errors.Is(err, storagequota.ErrCapacity):
+		writeRunnerErr(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, ErrAuditUnavailable):
+		writeRunnerErr(w, http.StatusInsufficientStorage, err.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotFound):

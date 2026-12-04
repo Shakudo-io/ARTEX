@@ -167,7 +167,10 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	var stdoutBuf bytes.Buffer
-	logger := NewEgressLogger("task-7", logFile, &stdoutBuf)
+	logger, err := NewEgressLogger("task-7", logFile, &stdoutBuf, DefaultAuditConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer logger.Close()
 
 	// Target backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).
@@ -394,6 +397,7 @@ func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
 }
 
 func TestComposeSandboxConfigBoundary(t *testing.T) {
+	t.Setenv(EnvSandboxMode, ModeRequired)
 	cfg := composeRendered(t)
 	rn, ok := cfg.Networks["runner-net"]
 	if !ok || !rn.Internal {
@@ -478,7 +482,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 				_ = ln.Close()
 			})
 
-			b := NewDockerBackend(DockerConfig{SocketPath: sock})
+			b := NewDockerBackend(DockerConfig{Storage: fakeStorage(), SocketPath: sock})
 			err = b.ensureNetwork(context.Background(), "artex-task-t1", true, "t1")
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
@@ -537,7 +541,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{Storage: fakeStorage(),
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,
