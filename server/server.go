@@ -48,9 +48,10 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	m      *Manager
-	engine *Engine
-	ctx    context.Context
+	identity *nativeIdentity // non-nil in native OIDC mode; legacy tokens are then rejected
+	m        *Manager
+	engine   *Engine
+	ctx      context.Context
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
@@ -209,6 +210,10 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
+	identityCfg, err := identityConfigFromEnv()
+	if err != nil {
+		log.Fatalf("[auth] configuration: %v", err)
+	}
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
@@ -220,6 +225,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if identityCfg != nil {
+		s.identity = newNativeIdentity(identityCfg, m.pg)
+	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -813,6 +821,13 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSharedBrowserRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
+	s.handle(mux, "GET /api/auth/oidc/login", perm.Public, s.oidcLogin)
+	s.handle(mux, "GET /api/auth/oidc/callback", perm.Public, s.oidcCallback)
+	s.handle(mux, "GET /api/auth/session", perm.Authenticated, s.identitySession)
+	s.handle(mux, "POST /api/auth/logout", perm.Authenticated, s.identityLogout)
+	s.handle(mux, "GET /api/identity/users", perm.Authenticated, s.identityUsers)
+	s.handle(mux, "PUT /api/identity/tasks/{taskID}/members/{uid}", perm.Authenticated, s.identityTaskAccess)
+	s.handle(mux, "DELETE /api/identity/tasks/{taskID}/members/{uid}", perm.Authenticated, s.identityTaskAccess)
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
@@ -1183,7 +1198,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // with a valid token gets the service name and version; the web UI's top bar
 // reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if !s.sessionOK(extractToken(r)) {
+	if !s.sessionOK(s.requestToken(r)) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -1285,9 +1300,24 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
+	var grants map[int64]bool
+	if s.identity != nil {
+		u, _, err := s.identity.user(s.requestToken(r))
+		if err != nil || u == nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		grants, err = s.identity.pg.IdentityTaskIDs(u.ID)
+		if err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+	}
 	active := ""
 	if t := s.m.ActiveTask(); t != nil {
-		active = t.ID
+		if grants == nil || grants[t.ExpID] {
+			active = t.ID
+		}
 	}
 	list := s.m.List()
 	metrics, err := s.m.PG().TaskListMetricsAll()
@@ -1301,6 +1331,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
+		if grants != nil && !grants[t.ExpID] {
+			continue
+		}
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
 			continue
 		}
@@ -1938,6 +1971,22 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, fmt.Sprintf("source task #%d not found", id))
 			return
 		}
+		if s.identity != nil {
+			u, _, e := s.identity.user(s.requestToken(r))
+			if e != nil || u == nil {
+				writeErr(w, 503, errDataSourceUnavailable)
+				return
+			}
+			allowed, e := s.identity.pg.HasTaskAccess(u.ID, id)
+			if e != nil {
+				writeErr(w, 503, errDataSourceUnavailable)
+				return
+			}
+			if !allowed {
+				writeErr(w, 403, "Source task access denied")
+				return
+			}
+		}
 		seenSources[id] = true
 		sourceIDs = append(sourceIDs, id)
 	}
@@ -1976,6 +2025,17 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if s.identity != nil {
+		u, _, e := s.identity.user(s.requestToken(r))
+		if e != nil || u == nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if e = s.identity.pg.GrantTaskAccess(u.ID, u.IsBreakGlass, u.ID, t.ExpID, true, clientIP(r, s.trustedProxies)); e != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
 	// Task credentials (#3): rows land after the task row commits; a bad entry
@@ -3554,7 +3614,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
+	tok := s.requestToken(r)
 	if !s.sessionOK(tok) {
 		writeErr(w, 401, "token is invalid or expired")
 		return
@@ -3611,7 +3671,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
+	tok := s.requestToken(r)
 	if !s.sessionOK(tok) {
 		writeErr(w, 401, "token is invalid or expired")
 		return

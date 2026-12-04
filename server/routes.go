@@ -25,7 +25,12 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 		panic("server: route " + pattern + " registered without a permission")
 	}
 	mux.perms[pattern] = p
-	mux.HandleFunc(pattern, h)
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if s.identity != nil && p != perm.Public && !s.authorizeIdentity(w, r, pattern) {
+			return
+		}
+		h(w, r)
+	})
 }
 
 // requirePerm runs after requireAuth and applies the permission recorded for
@@ -44,7 +49,7 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 			switch p := mux.perms[pattern]; p {
 			case perm.Public:
 			case perm.Authenticated:
-				if !s.sessionOK(extractToken(r)) {
+				if !s.sessionOK(s.requestToken(r)) {
 					writeErr(w, 401, "Unauthorized")
 					return
 				}
