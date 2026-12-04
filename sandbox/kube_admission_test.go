@@ -48,6 +48,6 @@ func TestKubeAdmissionFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatal("admission fixtures differ from backend objects; review and refresh with UPDATE_KUBE_ADMISSION_FIXTURES=1")
+		t.Fatalf("admission fixtures differ from backend objects; review and refresh with UPDATE_KUBE_ADMISSION_FIXTURES=1\ngot: %s\nwant: %s", raw, golden)
 	}
 }
