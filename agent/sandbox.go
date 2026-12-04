@@ -46,14 +46,17 @@ func CurrentSandboxExecutor() *SandboxExecutor {
 // SandboxRequired fails closed before the executor is installed, and an explicit
 // ARTEX_SANDBOX=required cannot be weakened by a missing or misconfigured executor.
 func SandboxRequired() bool {
-	// The installed executor is the authoritative runtime configuration. Tests
-	// and embedders may install it explicitly, so it must take precedence over
-	// the process environment. Production installs it from ARTEX_SANDBOX at
-	// startup, which keeps the configured behavior unchanged.
+	raw := strings.TrimSpace(os.Getenv(sandbox.EnvSandboxMode))
+	// An explicit required setting always wins, even over a misconfigured off
+	// executor. Otherwise the installed executor is authoritative: tests and
+	// embedders may install it explicitly, and production installs it from the
+	// environment at startup.
+	if raw == sandbox.ModeRequired {
+		return true
+	}
 	if ex := activeSandboxExecutor.Load(); ex != nil {
 		return ex.Mode != sandbox.ModeOff
 	}
-	raw := strings.TrimSpace(os.Getenv(sandbox.EnvSandboxMode))
 	if raw == "" {
 		// The platform default is required. A missing executor must never turn
 		// that default into permission for local execution.
