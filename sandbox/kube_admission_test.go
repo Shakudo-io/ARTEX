@@ -11,6 +11,10 @@ import (
 // Keep the offline admission suite tied to objects produced by the backend.
 // UPDATE_KUBE_ADMISSION_FIXTURES=1 refreshes the reviewed golden objects.
 func TestKubeAdmissionFixtures(t *testing.T) {
+	// Pin the cluster Service IP used in the proxy deny list so the golden
+	// objects are identical on developer machines and CI runners.
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
 		c.Namespace = "hyperplane-artex"
