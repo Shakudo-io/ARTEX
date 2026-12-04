@@ -91,6 +91,9 @@ func buildBackend() (sandbox.Backend, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(context.Background(), os.Args[1:], os.Stderr))
+	}
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
 	if token == "" {
 		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
@@ -99,6 +102,10 @@ func main() {
 	backend, err := buildBackend()
 	if err != nil {
 		log.Fatalf("[runner] %v", err)
+	}
+	rs, err := sandbox.NewRunnerServer(token, version, backend, sandbox.WithResumeToken(os.Getenv(sandbox.EnvResumeToken)))
+	if err != nil {
+		log.Fatalf("[runner] init failed: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -110,10 +117,6 @@ func main() {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
 	}
 
-	rs, err := sandbox.NewRunnerServer(token, version, backend)
-	if err != nil {
-		log.Fatalf("[runner] init failed: %v", err)
-	}
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           rs.Handler(),

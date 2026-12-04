@@ -96,6 +96,51 @@ ordinary standalone chats do not gain sandbox execution context (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
+### Runner readiness and liveness on Kubernetes
+
+Run `/usr/local/bin/artex-runner healthcheck` as an exec readiness probe. It calls
+authenticated `GET /v1/health` with a two-second deadline and requires both `ok`
+and `docker` to be true. `docker` is the legacy API field for backend connectivity;
+with `ARTEX_RUNNER_BACKEND=kubernetes` it reports Kubernetes API connectivity.
+This checks connectivity, not worker images, admission rules or NetworkPolicy
+enforcement; task creation still performs its own isolation checks.
+
+The command reads `ARTEX_RUNNER_TOKEN` from the environment. If absent, it uses
+`ARTEX_RESUME_TOKEN`, so a future resume Job can check health without an exec
+credential. The runner accepts the optional resume token for health only; task
+exec, kill and delete still require the runner token. Equal nonempty runner and
+resume tokens are rejected at runner startup. Drain/resume endpoints and Jobs
+are not implemented by this readiness change.
+
+The default probe URL is `http://127.0.0.1:8789`. Set `ARTEX_RUNNER_URL` explicitly
+when checking a different listener or the internal runner Service. Panel and
+runner must receive the same retained `ARTEX_RUNNER_TOKEN`; the panel must set
+`ARTEX_RUNNER_URL` to that Service. Runner URLs must use HTTP(S) without userinfo,
+query strings or fragments. The client ignores ambient HTTP proxies and refuses
+redirects. Probe failures produce fixed diagnostics without printing URLs,
+tokens or response bodies. No token is passed as a command-line argument.
+
+Use TCP liveness to detect a stopped listener independently of backend readiness:
+
+```yaml
+readinessProbe:
+  exec:
+    command: ["/usr/local/bin/artex-runner", "healthcheck"]
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+livenessProbe:
+  tcpSocket:
+    port: 8789
+  periodSeconds: 10
+  timeoutSeconds: 1
+  failureThreshold: 3
+```
+
+This fragment belongs on the runner container. Keep its Service internal. The
+probe command constructs no backend, accesses no Kubernetes credentials, and
+works as a non-root process; it does not certify non-root panel startup.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors

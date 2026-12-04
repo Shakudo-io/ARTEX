@@ -15,6 +15,7 @@ const (
 	EnvSandboxMode   = "ARTEX_SANDBOX"
 	EnvRunnerURL     = "ARTEX_RUNNER_URL"
 	EnvRunnerToken   = "ARTEX_RUNNER_TOKEN"
+	EnvResumeToken   = "ARTEX_RESUME_TOKEN"
 	EnvWorkerImage   = "ARTEX_WORKER_IMAGE"
 	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
 	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"

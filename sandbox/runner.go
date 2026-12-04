@@ -25,14 +25,24 @@ type Backend interface {
 
 // RunnerServer implements the pinned HTTP API from CONTRACT.md §3.
 type RunnerServer struct {
-	token   string
-	version string
-	backend Backend
-	mux     *http.ServeMux
+	token       string
+	resumeToken string
+	version     string
+	backend     Backend
+	mux         *http.ServeMux
+}
+
+// RunnerOption configures an optional runner capability.
+type RunnerOption func(*RunnerServer)
+
+// WithResumeToken permits a separate credential to check runner health. It never
+// grants task execution, kill or delete access. Empty leaves this access disabled.
+func WithResumeToken(token string) RunnerOption {
+	return func(rs *RunnerServer) { rs.resumeToken = strings.TrimSpace(token) }
 }
 
 // NewRunnerServer builds an authenticated RunnerServer. Empty token is refused.
-func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, error) {
+func NewRunnerServer(token, version string, backend Backend, opts ...RunnerOption) (*RunnerServer, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("ARTEX_RUNNER_TOKEN is required")
@@ -46,7 +56,13 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		backend: backend,
 		mux:     http.NewServeMux(),
 	}
-	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
+	for _, opt := range opts {
+		opt(rs)
+	}
+	if rs.resumeToken != "" && rs.resumeToken == rs.token {
+		return nil, errors.New("ARTEX_RESUME_TOKEN must differ from ARTEX_RUNNER_TOKEN")
+	}
+	rs.mux.HandleFunc("GET /v1/health", rs.withTokens(rs.handleHealth, rs.token, rs.resumeToken))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -57,6 +73,10 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 func (rs *RunnerServer) Handler() http.Handler { return rs.mux }
 
 func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return rs.withTokens(next, rs.token)
+}
+
+func (rs *RunnerServer) withTokens(next http.HandlerFunc, tokens ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		if !strings.HasPrefix(auth, "Bearer ") {
@@ -64,7 +84,13 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		got := strings.TrimPrefix(auth, "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(rs.token)) != 1 {
+		matched := 0
+		for _, token := range tokens {
+			if token != "" {
+				matched |= subtle.ConstantTimeCompare([]byte(got), []byte(token))
+			}
+		}
+		if matched != 1 {
 			writeRunnerErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return
 		}
