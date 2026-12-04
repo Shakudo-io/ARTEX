@@ -408,13 +408,13 @@ func TestNativeRoleTaskAndBreakGlass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.m.pg.DeleteTask(task.ExpID) })
+	t.Cleanup(func() { s.m.pg.DeleteTask(mustTaskID(t, task.ID)) })
 	viewer := nativeCookie(t, s, finishNativeLogin(t, s, f, jwt.MapClaims{"sub": "viewer", "groups": []string{"/readers"}}, false))
 	operator := nativeCookie(t, s, finishNativeLogin(t, s, f, jwt.MapClaims{"sub": "operator"}, false))
 	reviewer := nativeCookie(t, s, finishNativeLogin(t, s, f, jwt.MapClaims{"sub": "reviewer", "groups": []string{"/reviewers"}}, false))
 	for _, c := range []*http.Cookie{viewer, operator, reviewer} {
 		u, _, _ := s.identity.user(c.Value)
-		if err = s.m.pg.GrantTaskAccess(admin.ID, true, u.ID, task.ExpID, true, ""); err != nil {
+		if err = s.m.pg.GrantTaskAccess(admin.ID, true, u.ID, mustTaskID(t, task.ID), true, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

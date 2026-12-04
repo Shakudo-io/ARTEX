@@ -397,6 +397,7 @@ func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
 }
 
 func TestComposeSandboxConfigBoundary(t *testing.T) {
+	t.Setenv(EnvSandboxMode, ModeRequired)
 	cfg := composeRendered(t)
 	rn, ok := cfg.Networks["runner-net"]
 	if !ok || !rn.Internal {
