@@ -35,7 +35,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: [REDACTED] secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and publish image
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -60,7 +60,7 @@ jobs:
       - name: Verify anonymous pull
         run: |
           cfg="$(mktemp -d)"
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             if DOCKER_CONFIG="$cfg" docker manifest inspect "${{ matrix.image }}:${{ inputs.tag }}" >/dev/null; then
               exit 0
             fi
