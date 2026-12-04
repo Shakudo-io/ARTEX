@@ -1,7 +1,7 @@
 -- Native OIDC authorization. Unmapped users and ungranted tasks fail closed.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_role TEXT NOT NULL DEFAULT 'none'
     CONSTRAINT users_auth_role CHECK (auth_role IN ('none', 'viewer', 'operator', 'reviewer', 'admin'));
-UPDATE users SET auth_role='admin', password_hash=(SELECT NULLIF(value, '') FROM settings WHERE key='auth.password_hash')
+UPDATE users SET auth_role='admin'
 WHERE is_break_glass AND lower(username)='artex';
 
 CREATE TABLE IF NOT EXISTS user_task_access (
