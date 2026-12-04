@@ -6,6 +6,7 @@ COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
 COPY lifecycle/ ./lifecycle/
 COPY lifecyclejob/ ./lifecyclejob/
+COPY storagequota/ ./storagequota/
 COPY cmd/artex-runner/ ./cmd/artex-runner/
 ARG ARTEX_VERSION=dev
 ARG TARGETOS=linux
