@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 var version = "dev"
@@ -48,6 +49,10 @@ func parseDNSList(v string) []string {
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	storage, err := storagequota.LoadClient(os.Getenv("ARTEX_STORAGE_CONTRACT"))
+	if err != nil {
+		return nil, err
+	}
 	auditCfg, err := sandbox.AuditConfigFromEnv()
 	if err != nil {
 		return nil, err
@@ -65,6 +70,7 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		log.Printf("[runner] backend=docker socket=%s", sock)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			Storage:           storage,
 			SocketPath:        sock,
 			Audit:             auditCfg,
 			WorkerImage:       workerImage,
@@ -82,6 +88,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, err
 		}
+		cfg.Storage = storage
 		cfg.Audit = auditCfg
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot

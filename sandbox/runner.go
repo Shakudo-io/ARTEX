@@ -10,6 +10,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 // Backend is the container lifecycle backend used by RunnerServer (DockerBackend in production,
@@ -201,6 +203,8 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, storagequota.ErrUnavailable), errors.Is(err, storagequota.ErrCapacity):
+		writeRunnerErr(w, http.StatusInsufficientStorage, err.Error())
 	case errors.Is(err, ErrAuditUnavailable):
 		writeRunnerErr(w, http.StatusInsufficientStorage, err.Error())
 	case errors.Is(err, ErrBadRequest):

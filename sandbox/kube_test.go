@@ -21,6 +21,7 @@ func newTestKubeBackend(t *testing.T, f *fakeKubeAPI, srv *httptest.Server, mods
 		t.Fatal(err)
 	}
 	cfg := KubeConfig{
+		Storage:         fakeStorage(),
 		APIServer:       srv.URL,
 		TokenPath:       tok,
 		Namespace:       f.ns,

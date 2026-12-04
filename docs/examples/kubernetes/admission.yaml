@@ -106,14 +106,14 @@ spec:
         (variables.spec.securityContext.runAsNonRoot &&
          variables.spec.securityContext.runAsUser == 10001 &&
          variables.spec.securityContext.runAsGroup == 10001 &&
-         variables.spec.securityContext.seccompProfile.type == 'RuntimeDefault' &&
-         !has(variables.spec.securityContext.seccompProfile.localhostProfile) &&
+         variables.spec.securityContext.seccompProfile.type == 'Localhost' &&
+         variables.spec.securityContext.seccompProfile.localhostProfile == 'artex/quota-v1.json' &&
          !has(variables.spec.securityContext.seLinuxOptions) &&
          !has(variables.spec.securityContext.windowsOptions) &&
          (!has(variables.spec.securityContext.sysctls) || variables.spec.securityContext.sysctls.size() == 0) &&
          (!has(variables.spec.securityContext.supplementalGroups) || variables.spec.securityContext.supplementalGroups.size() == 0) &&
          (!has(variables.spec.securityContext.fsGroup) || variables.spec.securityContext.fsGroup == 10001))
-      message: Task pods require UID and GID 10001 and RuntimeDefault seccomp without security overrides.
+      message: Task pods require UID and GID 10001 and artex/quota-v1.json Localhost seccomp without security overrides.
     - expression: >-
         !variables.pod ||
         (variables.spec.containers.size() == 1 && variables.spec.containers.all(c,

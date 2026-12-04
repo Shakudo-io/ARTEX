@@ -127,7 +127,7 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 		_ = srv.Close()
 		_ = ln.Close()
 	})
-	return NewDockerBackend(DockerConfig{SocketPath: sock})
+	return NewDockerBackend(DockerConfig{Storage: fakeStorage(), SocketPath: sock, WorkspaceRoot: t.TempDir(), AuditRoot: t.TempDir()})
 }
 
 func seedTask(b *DockerBackend, taskID, workerID, proxyID, netName string) *taskContainers {

@@ -28,7 +28,7 @@ func TestDockerTimeoutRemovesDetachedChild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
+	b := NewDockerBackend(DockerConfig{Storage: fakeStorage(), WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
 		TaskNetPrefix: "artex-test-task-", EgressNet: egressNet})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -88,7 +88,7 @@ func TestDockerCommandExit124KeepsWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
+	b := NewDockerBackend(DockerConfig{Storage: fakeStorage(), WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
 		TaskNetPrefix: "artex-test-task-", EgressNet: egressNet})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

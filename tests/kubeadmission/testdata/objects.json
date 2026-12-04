@@ -124,7 +124,8 @@
         "runAsNonRoot": true,
         "runAsUser": 10001,
         "seccompProfile": {
-          "type": "RuntimeDefault"
+          "localhostProfile": "artex/quota-v1.json",
+          "type": "Localhost"
         }
       },
       "serviceAccountName": "artex-task",
@@ -410,7 +411,8 @@
         "runAsNonRoot": true,
         "runAsUser": 10001,
         "seccompProfile": {
-          "type": "RuntimeDefault"
+          "localhostProfile": "artex/quota-v1.json",
+          "type": "Localhost"
         }
       },
       "serviceAccountName": "artex-task",

@@ -269,6 +269,15 @@ func TestAdmissionForbidden(t *testing.T) {
 		{"seccomp", "worker", func(o *unstructured.Unstructured) {
 			set(o, "Unconfined", "spec", "securityContext", "seccompProfile", "type")
 		}},
+		{"runtime-default-seccomp", "worker", func(o *unstructured.Unstructured) {
+			set(o, map[string]any{"type": "RuntimeDefault"}, "spec", "securityContext", "seccompProfile")
+		}},
+		{"wrong-localhost-seccomp", "proxy", func(o *unstructured.Unstructured) {
+			set(o, "other.json", "spec", "securityContext", "seccompProfile", "localhostProfile")
+		}},
+		{"missing-localhost-seccomp", "worker", func(o *unstructured.Unstructured) {
+			set(o, map[string]any{"type": "Localhost"}, "spec", "securityContext", "seccompProfile")
+		}},
 		{"host-network", "worker", func(o *unstructured.Unstructured) { set(o, true, "spec", "hostNetwork") }},
 		{"host-pid", "worker", func(o *unstructured.Unstructured) { set(o, true, "spec", "hostPID") }},
 		{"init-container", "worker", func(o *unstructured.Unstructured) { set(o, []any{first(o, "containers")}, "spec", "initContainers") }},

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/storagequota"
 )
 
 // Kubernetes-specific labels and annotations. Task IDs may contain characters or
@@ -39,6 +41,7 @@ const (
 
 // KubeConfig configures the KubernetesBackend for artex-runner.
 type KubeConfig struct {
+	Storage   storagequota.Admitter
 	Audit     AuditConfig
 	APIServer string // default https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT
 	TokenPath string // default service-account token path (re-read on every request: bound tokens rotate)
@@ -59,7 +62,7 @@ type KubeConfig struct {
 	AuditSubPath string // default "egress-audit"
 
 	// WorkspaceRoot and AuditRoot are where the runner itself mounts the same two
-	// directories, so it can create and chown per-task directories before a pod
+	// directories, so it can verify allocated per-task directories before a pod
 	// mounts them (kubelet would otherwise create them root:root 0755).
 	WorkspaceRoot string
 	AuditRoot     string
@@ -163,7 +166,7 @@ const (
 //   - a dedicated task namespace with Pod Security Admission "restricted".
 //   - ResourceQuota/LimitRange and a cap on concurrent tasks for that namespace.
 //   - /tmp in the worker is a memory emptyDir without noexec.
-//   - the shared data volume has no per-task quota: one task can fill it.
+//   - the storage-side XFS allocator and quota-v1 Localhost seccomp profile.
 //   - commands of one task run concurrently in one worker and share Kill.
 func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.Audit == (AuditConfig{}) {
@@ -428,7 +431,8 @@ func (b *KubernetesBackend) WorkerCount() int {
 // Recover rebuilds task state from pods carrying artex.managed_by=artex-runner.
 // Only pods named by kubePodName, a valid task annotation whose hash matches
 // their label, and services with a real ClusterIP are adopted. Adopted tasks are
-// unverified: their first exec re-applies the policies and re-runs the probes.
+// unverified: their first exec replaces both pods with the current storage and
+// seccomp contract, re-applies the policies and re-runs the probes.
 func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 	var list struct {
 		Items []kubePod `json:"items"`
@@ -505,26 +509,13 @@ func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, ex
 	return m
 }
 
-// prepareDirs creates the per-task workspace and audit directories owned by the
-// worker uid, mirroring DockerBackend (best effort: the runner may lack CAP_CHOWN
-// when the volume is already owned by 10001).
-func (b *KubernetesBackend) prepareDirs(taskID string) {
-	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
-		if err := os.MkdirAll(dir, 0o775); err != nil {
-			log.Printf("[runner] mkdir %s: %v", dir, err)
-			continue
-		}
-		_ = os.Chown(dir, WorkerUID, WorkerGID)
-	}
-}
-
 func (b *KubernetesBackend) podSecurity() (map[string]any, map[string]any) {
 	pod := map[string]any{
 		"runAsUser":    WorkerUID,
 		"runAsGroup":   WorkerGID,
 		"runAsNonRoot": true,
 		"seccompProfile": map[string]any{
-			"type": "RuntimeDefault",
+			"type": "Localhost", "localhostProfile": storagequota.SeccompLocalhost,
 		},
 	}
 	ctr := map[string]any{
@@ -1028,6 +1019,17 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
 	}
 
+	if b.cfg.Storage == nil {
+		return nil, storagequota.ErrUnavailable
+	}
+	allocation, err := b.cfg.Storage.Admit(ctx, taskID, filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID))
+	if err != nil {
+		return nil, err
+	}
+	if allocation.Allocation.Workspace.Path != path.Join(b.cfg.TasksSubPath, taskID) || allocation.Allocation.Audit.Path != path.Join(b.cfg.AuditSubPath, taskID) {
+		return nil, fmt.Errorf("%w: PVC subPath mismatch", storagequota.ErrUnavailable)
+	}
+
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
 	if cur := b.getTask(taskID); cur != nil {
 		cp := *cur
@@ -1045,10 +1047,11 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK {
 		return kt, nil
 	}
+	wasVerified := kt.verified
 	kt.verified = false
-	// A scope change replaces both pods, so the probes run in a worker no command
+	// Recovery or a scope change replaces both pods, so probes run in a worker no command
 	// has touched (a hostile process in a used worker could fake them).
-	keep := kt.scopeHash == sh
+	keep := wasVerified && kt.scopeHash == sh
 	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keep && workerOK, scopeDomains, scopeCIDRs); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
@@ -1066,7 +1069,6 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 }
 
 func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string) error {
-	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
 	// Policies first: a pod must never run before its isolation exists.

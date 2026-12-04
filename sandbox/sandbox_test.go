@@ -481,7 +481,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 				_ = ln.Close()
 			})
 
-			b := NewDockerBackend(DockerConfig{SocketPath: sock})
+			b := NewDockerBackend(DockerConfig{Storage: fakeStorage(), SocketPath: sock})
 			err = b.ensureNetwork(context.Background(), "artex-task-t1", true, "t1")
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
@@ -540,7 +540,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{Storage: fakeStorage(),
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,
