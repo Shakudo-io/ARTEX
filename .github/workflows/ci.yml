@@ -107,7 +107,7 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: |
-          files="$(gofmt -l "$(git ls-files '*.go')")"
+          files="$(go fmt -l ./...)"
           if [ -n "$files" ]; then echo "gofmt required:"; echo "$files"; exit 1; fi
       - run: go build ./...
       - name: cross-compile the release targets
