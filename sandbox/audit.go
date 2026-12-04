@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -92,7 +90,7 @@ func readAuditUsage(root, taskID string, c AuditConfig) (AuditUsage, error) {
 	}
 	u.Full = u.UsedBytes >= u.LimitBytes
 	// Read a bounded latch: malformed/missing status alongside a log fails closed.
-	f, err := os.OpenFile(p+".state", os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	f, err := openAuditFile(p+".state", os.O_RDONLY, 0)
 	if err != nil {
 		return u, err
 	}
@@ -136,7 +134,7 @@ func RetainAudit(root string, c AuditConfig, now time.Time) (removed int, err er
 }
 
 func retainAuditFile(p string, age time.Duration, now time.Time) (n int, err error) {
-	f, err := os.OpenFile(p, os.O_RDWR|unix.O_NOFOLLOW, 0)
+	f, err := openAuditFile(p, os.O_RDWR, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -144,8 +142,8 @@ func retainAuditFile(p string, age time.Duration, now time.Time) (n int, err err
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	if err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if errors.Is(err, unix.EWOULDBLOCK) {
+	if err = auditLock(f); err != nil {
+		if isAuditWouldBlock(err) {
 			return 0, nil
 		}
 		return 0, err
@@ -173,7 +171,7 @@ func retainAuditFile(p string, age time.Duration, now time.Time) (n int, err err
 	if err = f.Sync(); err != nil {
 		return 0, err
 	}
-	s, err := os.OpenFile(p+".state", os.O_WRONLY|unix.O_NOFOLLOW, 0)
+	s, err := openAuditFile(p+".state", os.O_WRONLY, 0)
 	if err != nil {
 		return 0, err
 	}

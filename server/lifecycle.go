@@ -22,14 +22,20 @@ func (m *Manager) withLifecycleActive(ctx context.Context, fn func() error) erro
 	if s == nil {
 		return fn()
 	}
-	return s.WithActive(ctx, fn)
+	// Lifecycle state is independent of request cancellation. A cancelled
+	// request must not look like a drained panel.
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.WithActive(checkCtx, fn)
 }
 func (m *Manager) checkLifecycleActive(ctx context.Context) error {
 	s := m.lifecycleStore()
 	if s == nil {
 		return nil
 	}
-	return s.CheckActive(ctx)
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.CheckActive(checkCtx)
 }
 
 // NewLifecycleControlHandler is never mounted on Server.Handler (8787). Only

@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type auditFile interface {
@@ -49,7 +47,7 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer, cfg AuditConfig) 
 	if err = os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_RDWR|unix.O_NOFOLLOW, 0o644)
+	f, err := openAuditFile(logPath, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +60,7 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer, cfg AuditConfig) 
 			}
 		}
 	}()
-	if err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err = auditLock(f); err != nil {
 		return nil, fmt.Errorf("audit writer already active: %w", err)
 	}
 	st, err := f.Stat()
@@ -72,7 +70,7 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer, cfg AuditConfig) 
 	if !st.Mode().IsRegular() {
 		return nil, errors.New("audit log is not regular")
 	}
-	state, err = os.OpenFile(logPath+".state", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o644)
+	state, err = openAuditFile(logPath+".state", os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
