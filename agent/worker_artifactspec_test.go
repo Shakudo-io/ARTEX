@@ -20,6 +20,7 @@ func TestArtifactSpecUsesContainerWorkdirInSandbox(t *testing.T) {
 }
 
 func TestArtifactSpecKeepsHostPathOutsideSandbox(t *testing.T) {
+	t.Setenv(sandbox.EnvSandboxMode, sandbox.ModeOff)
 	SetSandboxExecutor(nil)
 	got := artifactSpec("/app/data/tasks/t1/main")
 	if !strings.Contains(got, "/app/data/tasks/t1/main") {

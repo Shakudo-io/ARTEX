@@ -23,7 +23,24 @@ func newSession(opts agentcore.Options) *agentcore.Session {
 	if opts.Tools == nil {
 		opts.Tools = []actool.CoreTool{}
 	}
-	if SandboxRequired() || !hasShellTool(opts.Tools) {
+	if SandboxRequired() {
+		// Guard the final session boundary too: augmentation must not reintroduce
+		// SDK tools that start a local shell or background command.
+		tools := make([]actool.CoreTool, 0, len(opts.Tools))
+		for _, tool := range opts.Tools {
+			name := tool.Name()
+			if strings.HasPrefix(name, "shell_") || name == "Monitor" || name == "TaskOutput" || name == "TaskStop" || name == "TaskList" {
+				continue
+			}
+			if name == "Bash" {
+				tool = &sandboxBashTool{CoreTool: tool}
+			}
+			tools = append(tools, tool)
+		}
+		opts.Tools = tools
+		opts.DisableBackgroundTasks = true
+	}
+	if !hasShellTool(opts.Tools) {
 		opts.DisableBackgroundTasks = true
 	}
 	return agentcore.NewSession(opts)

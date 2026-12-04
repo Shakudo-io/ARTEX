@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestFixedHTTPOrigin(t *testing.T) {
@@ -75,6 +76,7 @@ func TestUnmaskToolExecRequiresFixedOriginForSecrets(t *testing.T) {
 
 func noSandbox(t *testing.T) {
 	t.Helper()
+	t.Setenv(sandbox.EnvSandboxMode, sandbox.ModeOff)
 	prev := agent.CurrentSandboxExecutor()
 	agent.SetSandboxExecutor(nil)
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })

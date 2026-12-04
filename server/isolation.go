@@ -7,26 +7,14 @@ import (
 	"strings"
 )
 
-// Startup self-test of agent isolation. Before the stores open, the server checks
-// that what an agent can run really is isolated from it: IsolationSelfTest
-// (isolation_unix.go) starts a probe through the Bash shim, the way the agent's Bash
-// starts, and checks from inside it that it runs as the executor, cannot read the
-// server's secrets or its process, sees only the allowlisted environment and cannot
-// open a database session without the server's password; it also checks that the
-// file tools cannot read the secrets. EnforceIsolation then decides the start:
+// Legacy local isolation for explicit ARTEX_SANDBOX=off deployments. The probe
+// requires a local executor identity and verifies the Bash shim, file-tool
+// identity, protected paths and database authentication. EnforceIsolation keeps
+// that mode fail-closed unless the existing development opt-out is explicit.
 //
-//   - The self-test passes: the server starts isolated.
-//   - Linux with the privilege drop on (the server is root, as in the Docker image):
-//     isolation is expected there and the self-test shows it is broken, so the start
-//     stops. The development escape -dev-insecure-no-isolation, off by default, lets
-//     it go on degraded.
-//   - Anywhere else (not Linux, the server is not root, or -exec-uid=-1): isolation
-//     cannot be built on that host, so the server starts degraded without any flag.
-//     The systemd unit (non-root), dev.sh, Windows and macOS start as before.
-//
-// A degraded start logs a warning banner that says what is exposed, and reports the
-// state in GET /api/health to a signed-in caller, which the web UI shows as a
-// banner on every page.
+// Required mode uses CheckRemoteSandboxPosture instead: it works without root,
+// checks authenticated runner readiness, and never runs this local Bash probe.
+// Both report their status through the authenticated health API.
 
 // DevNoIsolationFlag is the legacy command-line flag alias of the development escape.
 const DevNoIsolationFlag = "dev-insecure-no-isolation"

@@ -116,6 +116,7 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 // Outside ARTEX_SANDBOX=required mode the WebFetch redirect handling is
 // unchanged: no egress policy applies, so the proxy is asked for the hop.
 func TestWebFetchProxyRedirectSandboxOffUnchanged(t *testing.T) {
+	t.Setenv(sandbox.EnvSandboxMode, sandbox.ModeOff)
 	pinNoiseOff(t)
 	SetSandboxExecutor(nil)
 

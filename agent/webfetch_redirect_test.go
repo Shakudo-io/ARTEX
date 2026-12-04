@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -194,6 +195,7 @@ func TestWebFetchGatedScopeHasNoDirectRetry(t *testing.T) {
 // with agentcore's own tool: to the end of the chain, and the same error after
 // 10 hops. No database.
 func TestWebFetchRedirectGateOffUnchanged(t *testing.T) {
+	t.Setenv(sandbox.EnvSandboxMode, sandbox.ModeOff)
 	pinNoiseOff(t) // a gate-off regression test: independent of ARTEX_NOISE_PROFILE
 	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)

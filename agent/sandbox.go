@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -42,10 +43,20 @@ func CurrentSandboxExecutor() *SandboxExecutor {
 	return activeSandboxExecutor.Load()
 }
 
-// SandboxRequired reports whether the process-wide sandbox executor is in required mode.
+// SandboxRequired fails closed before the executor is installed, and an explicit
+// ARTEX_SANDBOX=required cannot be weakened by a missing or misconfigured executor.
 func SandboxRequired() bool {
-	ex := activeSandboxExecutor.Load()
-	return ex != nil && ex.Mode == sandbox.ModeRequired
+	raw := strings.TrimSpace(os.Getenv(sandbox.EnvSandboxMode))
+	if raw == "" {
+		if ex := activeSandboxExecutor.Load(); ex != nil {
+			return ex.Mode != sandbox.ModeOff
+		}
+		// The platform default is required. A missing executor must never turn
+		// that default into permission for local execution.
+		return true
+	}
+	mode, err := sandbox.ModeFromEnv()
+	return err != nil || mode == sandbox.ModeRequired
 }
 
 // SandboxRunInfo carries per-task sandbox metadata on context.Context.

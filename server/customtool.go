@@ -605,10 +605,6 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if res := intercept.GateRenderedCommand(ctx, key, spec.Code); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
-	interp := s.pythonInterpreter()
-	if interp == "" {
-		return actool.Errorf("no python interpreter configured or detected (set it in system settings)"), nil
-	}
 	workDir := s.m.dir
 	var sessionEnv []string
 	if tc != nil {
@@ -639,6 +635,10 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
+		interp := s.pythonInterpreter()
+		if interp == "" {
+			return actool.Errorf("no python interpreter configured or detected (set it in system settings)"), nil
+		}
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
 	}
 	if err != nil {
@@ -655,6 +655,9 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 // instead: the executor can write workDir, so it could make workDir/.tools a
 // symlink and have the server, which is root, create and chown a file through it.
 func execPython(ctx context.Context, interp, key, code string, params map[string]any, workDir string, sessionEnv []string, timeout time.Duration, priv ExecPrivilege) (string, error) {
+	if agent.SandboxRequired() {
+		return "", errors.New("local Python execution is unavailable while ARTEX_SANDBOX=required")
+	}
 	toolsDir := filepath.Join(workDir, ".tools")
 	if priv.Enabled {
 		if priv.ScriptDir == "" {

@@ -61,9 +61,11 @@ required.
 
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 
-Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If
-`artex-runner` is unavailable, ARTEX refuses to start new tasks and pauses
-running tasks rather than falling back to local execution on the panel.
+`ARTEX_SANDBOX` defaults to **`required`**. Before opening stores or starting
+listeners, the panel requires a runner URL, an exec token and a successful
+authenticated `/v1/health` response with both `ok` and `docker` true. Missing or
+unavailable sandbox configuration stops startup. After startup, runner failure
+refuses new tasks and pauses running tasks without local fallback.
 
 To opt out explicitly in development (degraded mode — logs a prominent startup
 warning banner and records `sandbox=off` in every task event log):
@@ -71,6 +73,38 @@ warning banner and records `sandbox=off` in every task event log):
 ```bash
 ARTEX_SANDBOX=off
 ```
+
+### Non-root panel posture
+
+Required mode works without a local privilege drop. It does not install the
+local Bash shim or run the root-oriented local isolation probe. Leave
+`ARTEX_ALLOW_UNISOLATED` unset; required mode rejects that environment override,
+`-dev-insecure-no-isolation`, explicit `-exec-uid`/`-exec-gid` flags and the local
+`-shared-browser` option. Explicit `ARTEX_SANDBOX=off` deployments retain their
+existing local isolation checks.
+
+Provision writable data, keys and temporary directories for the panel's UID.
+Shared task volumes must also be writable by worker UID/GID `10001:10001`;
+running the panel as that identity avoids a dependency on chown. Existing root
+Docker panels retain workspace ownership and file-tool identity preparation.
+Runner backend selection and worker/proxy security contexts are unchanged.
+
+The executable boundaries are:
+
+| Path | Required-mode behavior |
+| --- | --- |
+| Chat, planner, worker, main-agent and capture sessions | All use `agent.newSession`; background-task and interactive-shell tools are excluded, and Bash is wrapped at the final session boundary. The connection probe has an explicit empty tool list and disables background tools. |
+| Bash and custom command tools | `agent.ExecInSandbox` sends execution to the runner. Missing executor, task context or runner refuses execution. |
+| Custom Python tools | Stage code and JSON in the confined task workspace, then invoke worker `python3` through the runner. No panel interpreter is needed. The local Python executor independently refuses required mode. |
+| Read, Write, Edit, MultiEdit, LS, Glob, Grep | Pure Go operations through the run directory's `os.Root`; no subprocess. Absolute/traversal/symlink escapes and hard-linked regular files are refused. Linux file identity adds protection where available. |
+| MCP stdio | Blocked at `connectMCP`, including discovery, agent augmentation and management callers. HTTP/SSE keep their existing transport checks. Remote stdio hosting is not implemented. |
+| Shared Chromium | The local launch boundary refuses required mode. A remote browser service needs its own deployment and egress review. |
+
+The persistent lifecycle admission gate still precedes task readiness and every
+runner exec. Startup readiness does not resume a drained deployment. Readiness
+proves backend connectivity, not admission policies, images, writable mounts or
+NetworkPolicy enforcement. Live-cluster, image packaging and persistent-write
+budget work remain separate WP1/deployment gates.
 
 ### Tool availability in required mode
 
