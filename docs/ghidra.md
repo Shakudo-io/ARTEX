@@ -24,6 +24,16 @@ ARTEX_GHIDRA_API_KEY=
 
 The overlay defaults `ARTEX_GHIDRA_URL` to the bundled service; a value already in `.env` wins.
 
+## Kubernetes runner
+
+With the Kubernetes sandbox backend, the runner looks up a Service named `artex-ghidra` in its own task namespace once, at startup. It uses the existing namespaced `services` `get` permission, so RBAC does not change.
+
+- **No Service (NotFound)**: Ghidra stays disabled. Worker pods, the exec environment and both per-task NetworkPolicies are exactly as before.
+- **Valid Service**: it must have `type: ClusterIP` and a single concrete ClusterIP. Workers get `ARTEX_GHIDRA_URL=http://<cluster-ip>:9090`, both in the pod spec and in every exec environment (bracketed for IPv6). The worker NetworkPolicy gets one extra egress rule: that ClusterIP as an `ipBlock` (`/32`, or `/128` for IPv6) on TCP 9090 only. No credential is injected, worker DNS stays `dnsPolicy: None` with nameserver `127.0.0.1`, the proxy variables are unchanged, and the task's egress proxy policy is not touched.
+- **Anything else fails startup**: any other API error, a headless Service (`clusterIP: None`), an empty or malformed ClusterIP, or a non-`ClusterIP` type stops the runner from starting. It never falls back silently.
+
+The runner reads the Service only at startup. Restart it after you create, delete or re-address `artex-ghidra`. Whether a NetworkPolicy `ipBlock` matches traffic sent to a Service ClusterIP depends on the CNI (some evaluate policy after the Service DNAT). Check it on your cluster before you rely on it.
+
 ## Configuration
 
 | Variable | Meaning |
