@@ -134,6 +134,9 @@ type KubernetesBackend struct {
 	locks map[string]*kubeTaskLock
 	// never: prefixes no task scope may open (kubeNeverCIDRs, ClusterCIDRs, API server).
 	never []netip.Prefix
+	// ghidra is the ClusterIP of the namespace-local kubeGhidraService, found at
+	// startup; the zero Addr means Ghidra is disabled for workers.
+	ghidra netip.Addr
 }
 
 // DefaultProxyDeniedCIDRs mirrors the proxy's default-denied IPv4 prefixes that a
@@ -155,6 +158,14 @@ var kubeNeverCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168
 const (
 	kubeProbePublicAddr = "1.1.1.1/443"
 	kubeProbeBlocked    = "artex-probe:blocked"
+)
+
+// kubeGhidraService is the optional namespace-local Ghidra sidecar Service.
+// When it exists, workers get ARTEX_GHIDRA_URL and egress to its ClusterIP on
+// kubeGhidraPort; when it does not, nothing about the task pods changes.
+const (
+	kubeGhidraService = "artex-ghidra"
+	kubeGhidraPort    = 9090
 )
 
 // NewKubernetesBackend builds a backend from cfg, filling defaults from the
@@ -289,13 +300,58 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ghidra, err := discoverGhidra(ctx, client)
+	if err != nil {
+		return nil, err
+	}
 	return &KubernetesBackend{
 		kubeClient: client,
 		cfg:        cfg,
 		tasks:      map[string]*kubeTask{},
 		locks:      map[string]*kubeTaskLock{},
 		never:      never,
+		ghidra:     ghidra,
 	}, nil
+}
+
+// discoverGhidra looks up kubeGhidraService in the runner's namespace. NotFound
+// disables Ghidra (zero Addr). Any other API error, and a Service that is not a
+// plain ClusterIP Service with one usable IP (headless, empty, malformed),
+// fails startup: a half-configured sidecar must not be ignored silently.
+func discoverGhidra(ctx context.Context, c *kubeClient) (netip.Addr, error) {
+	var svc struct {
+		Spec struct {
+			Type      string `json:"type"`
+			ClusterIP string `json:"clusterIP"`
+		} `json:"spec"`
+	}
+	err := c.do(ctx, http.MethodGet, c.nsPath("services")+"/"+kubeGhidraService, nil, &svc)
+	if isKubeStatus(err, http.StatusNotFound) {
+		return netip.Addr{}, nil
+	}
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("kubernetes backend: discover service %s: %w", kubeGhidraService, err)
+	}
+	if svc.Spec.Type != "ClusterIP" {
+		return netip.Addr{}, fmt.Errorf("kubernetes backend: service %s has type %.64q (want ClusterIP)", kubeGhidraService, svc.Spec.Type)
+	}
+	a, err := netip.ParseAddr(svc.Spec.ClusterIP)
+	if err != nil || a.Zone() != "" || a.Is4In6() || a.IsUnspecified() {
+		return netip.Addr{}, fmt.Errorf("kubernetes backend: service %s has no usable ClusterIP (%.64q; headless services are not supported)", kubeGhidraService, svc.Spec.ClusterIP)
+	}
+	return a, nil
+}
+
+// workerEnv is workerBaseEnv plus ARTEX_GHIDRA_URL when the Ghidra Service was
+// discovered. No Ghidra credential is ever injected.
+func (b *KubernetesBackend) workerEnv(proxyIP string) [][2]string {
+	env := workerBaseEnv(proxyIP)
+	if b.ghidra.IsValid() {
+		env = append(env, [2]string{"ARTEX_GHIDRA_URL", "http://" + net.JoinHostPort(b.ghidra.String(), strconv.Itoa(kubeGhidraPort))})
+	}
+	return env
 }
 
 // Namespace returns the namespace task pods are created in.
@@ -630,7 +686,7 @@ func workerBaseEnv(proxyIP string) [][2]string {
 func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]any {
 	_, ctrSec := b.podSecurity()
 	env := []any{}
-	for _, kv := range workerBaseEnv(kt.proxyIP) {
+	for _, kv := range b.workerEnv(kt.proxyIP) {
 		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
 	}
 	spec := b.basePodSpec()
@@ -700,8 +756,19 @@ func proxyPorts() []any {
 // the worker's egress deny is in effect before the first command runs. A
 // namespace default-deny (the Helm chart ships one) is extra defence in depth.
 //
-// workerPolicyObj lets the task's worker reach only its own proxy.
+// workerPolicyObj lets the task's worker reach only its own proxy and, when the
+// Ghidra Service was discovered, that one ClusterIP on TCP kubeGhidraPort.
 func (b *KubernetesBackend) workerPolicyObj(name string, kt *kubeTask) map[string]any {
+	egress := []any{map[string]any{
+		"to":    []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentProxy)}}},
+		"ports": proxyPorts(),
+	}}
+	if b.ghidra.IsValid() {
+		egress = append(egress, map[string]any{
+			"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": netip.PrefixFrom(b.ghidra, b.ghidra.BitLen()).String()}}},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": kubeGhidraPort}},
+		})
+	}
 	return map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "NetworkPolicy",
@@ -710,10 +777,7 @@ func (b *KubernetesBackend) workerPolicyObj(name string, kt *kubeTask) map[strin
 			"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)},
 			"policyTypes": []string{"Ingress", "Egress"},
 			"ingress":     []any{},
-			"egress": []any{map[string]any{
-				"to":    []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentProxy)}}},
-				"ports": proxyPorts(),
-			}},
+			"egress":      egress,
 		},
 	}
 }
@@ -1207,11 +1271,11 @@ esac; done; echo ` + kubeProbeBlocked
 // artex-exec-wrap. It starts from an empty environment (-i): kubelet injects
 // KUBERNETES_SERVICE_* into every container whatever enableServiceLinks says, and
 // the command must see exactly what DockerBackend gives it: the request's
-// variables plus the worker base env. The base env comes last so it wins even
-// if a reserved name ever got past ValidateEnv. Env names are validated by
-// ValidateEnv (no '='), workdir by ValidateExecRequest (inside /workspace), and
-// nothing passes through a shell.
-func kubeExecArgv(req ExecRequest, proxyIP string) []string {
+// variables plus the worker env (workerEnv). The worker env comes last so it
+// wins even if a reserved name ever got past ValidateEnv. Env names are
+// validated by ValidateEnv (no '='), workdir by ValidateExecRequest (inside
+// /workspace), and nothing passes through a shell.
+func kubeExecArgv(req ExecRequest, workerEnv [][2]string) []string {
 	envList := make([]string, 0, len(req.Env))
 	for k, v := range req.Env {
 		envList = append(envList, k+"="+v)
@@ -1222,7 +1286,7 @@ func kubeExecArgv(req ExecRequest, proxyIP string) []string {
 		workdir = "/workspace"
 	}
 	out := append([]string{"/usr/bin/env", "-i", "-C", workdir}, envList...)
-	for _, kv := range workerBaseEnv(proxyIP) {
+	for _, kv := range workerEnv {
 		out = append(out, kv[0]+"="+kv[1])
 	}
 	out = append(out, "/usr/local/bin/artex-exec-wrap", strconv.Itoa(req.TimeoutMS), "--")
@@ -1247,7 +1311,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
 	defer cancel()
 	execStart := time.Now()
-	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, kt.proxyIP), MaxOutputBytes)
+	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, b.workerEnv(kt.proxyIP)), MaxOutputBytes)
 	if err != nil {
 		// The command may still run (cancelled, stream broken, read limit hit).
 		return ExecResponse{}, errors.Join(err, b.killWorker(context.WithoutCancel(ctx), taskID, kt.workerUID))
